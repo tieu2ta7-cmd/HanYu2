@@ -2666,10 +2666,11 @@
       font-weight: 600;
     }
     .dict-zh {
-      font-size: 21px;
+      font-size: 42px;
       font-weight: 700;
       color: #1e3a8a;
-      line-height: 1.3;
+      line-height: 1.18;
+      letter-spacing: 0.02em;
       word-break: break-word;
     }
     .dict-py {
@@ -3439,13 +3440,23 @@
             <button type="button" id="lockModeOrder" style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background:#38bdf8;color:#0f172a;font-weight:700;font-size:13px;cursor:pointer">📋 Theo danh sách</button>
             <button type="button" id="lockModeShuffle" style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:600;font-size:13px;cursor:pointer">🔀 Ngẫu nhiên</button>
           </div>
+          <div style="display:flex;gap:8px;margin-bottom:8px">
+            <button type="button" id="lockFontPrint" style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:600;font-size:13px;cursor:pointer">Chữ in thường</button>
+            <button type="button" id="lockFontPretty" style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:600;font-size:13px;cursor:pointer">✍️ Nét đẹp</button>
+          </div>
           <button type="button" id="lockVocabStart" style="width:100%;padding:10px;border:0;border-radius:9px;background:var(--primary);color:white;font-weight:700;cursor:pointer">Bật hiển thị từ trên màn hình khóa</button>
+          <div id="lockVocabStrokeBox" style="display:none;margin-top:10px;padding:14px 10px;border-radius:12px;background:#0f172a;text-align:center">
+            <div id="lockVocabStrokeGrid" style="display:flex;flex-wrap:wrap;justify-content:center;gap:8px;min-height:100px;align-items:center"></div>
+            <div id="lockVocabStrokeMeta" style="margin-top:6px;font-size:13px;color:#e0f2fe;font-weight:600"></div>
+            <div style="margin-top:2px;font-size:11px;color:#94a3b8">Ảnh tĩnh offline · Chữ Hán nét mảnh</div>
+          </div>
           <div id="lockVocabControls" style="display:none;gap:8px;margin-top:8px">
             <button type="button" id="lockVocabPrev" style="flex:1;padding:9px 8px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:600;cursor:pointer">← Từ trước</button>
             <button type="button" id="lockVocabNext" style="flex:1.25;padding:9px 8px;border:0;border-radius:9px;background:#38bdf8;color:#0f172a;font-weight:700;cursor:pointer">🔄 Đổi từ</button>
             <button type="button" id="lockVocabSpeak" style="flex:0.85;padding:9px 8px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:600;cursor:pointer">🔊 Đọc</button>
           </div>
           <div id="lockVocabStatus" style="font-size:12px;color:var(--muted);margin-top:7px">Chưa bật</div>
+          <audio id="lockMediaAudio" playsinline preload="auto" loop style="display:none"></audio>
         </div>
         <div class="dict-search-row">
           <input type="text" class="dict-search-input" id="dictSearchInput" placeholder="Tìm chữ Hán, Pinyin hoặc nghĩa tiếng Việt..." autocomplete="off" />
@@ -10179,28 +10190,56 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
           refreshingForUpdate = true;
           try { window.location.reload(); } catch (e) {}
         });
-        navigator.serviceWorker.register('./sw.js?v=63', { updateViaCache: 'none' }).then((reg) => {
+        navigator.serviceWorker.register('./sw.js?v=70', { updateViaCache: 'none' }).then((reg) => {
           if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
         }).catch(() => {});
       });
     }
 
-    // --- Từ vựng trên màn hình khóa v63 (Thẻ phát nhạc Media Session + Theo danh sách / Ngẫu nhiên) ---
+    // --- Từ vựng trên màn hình khóa v68 (16-bit non-silent keepalive, zero seek conflict) ---
     const lockVocabStartBtn = document.getElementById('lockVocabStart');
     const lockVocabStatus = document.getElementById('lockVocabStatus');
     const lockVocabControls = document.getElementById('lockVocabControls');
+    const lockVocabStrokeBox = document.getElementById('lockVocabStrokeBox');
+    const lockVocabStrokeGrid = document.getElementById('lockVocabStrokeGrid');
+    const lockVocabStrokeMeta = document.getElementById('lockVocabStrokeMeta');
     const lockVocabPrevBtn = document.getElementById('lockVocabPrev');
     const lockVocabNextBtn = document.getElementById('lockVocabNext');
     const lockVocabSpeakBtn = document.getElementById('lockVocabSpeak');
     const lockModeOrderBtn = document.getElementById('lockModeOrder');
     const lockModeShuffleBtn = document.getElementById('lockModeShuffle');
+
     let lockWords = [], lockHistory = [], lockPos = 0, lockSeqIdx = -1, lockAudio = null;
     let currentLockLesson = '';
+    let lockUserPaused = false;
+    let lockStrokeWriters = [];
+    let lockStrokeRunId = 0;
+    let lockLastReplayTs = 0;
     let lockOrderMode = 'order';
+    const lockArtworkCache = new Map();
+
     try {
       const savedMode = localStorage.getItem('hanyu_lock_order_mode');
       if (savedMode === 'shuffle' || savedMode === 'order') lockOrderMode = savedMode;
     } catch (e) {}
+
+    function playLockStrokeAnimation(word) {
+      if (!lockVocabStrokeBox || !lockVocabStrokeGrid) return;
+      if (!word || !word.zh) {
+        lockVocabStrokeBox.style.display = 'none';
+        return;
+      }
+      lockVocabStrokeBox.style.display = 'block';
+      lockVocabStrokeGrid.innerHTML = '';
+      if (lockVocabStrokeMeta) {
+        lockVocabStrokeMeta.textContent = [word.py, word.vi].filter(Boolean).join(' · ');
+      }
+      const img = document.createElement('img');
+      img.src = makeHanziArtwork(word.zh);
+      img.alt = word.zh;
+      img.style.cssText = 'width:180px;height:180px;border-radius:10px;display:block;margin:0 auto;';
+      lockVocabStrokeGrid.appendChild(img);
+    }
 
     function updateLockModeButtons() {
       const isOrder = lockOrderMode === 'order';
@@ -10219,8 +10258,20 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
     }
     updateLockModeButtons();
 
+    // Xáo cả bài thành một lượt: phát đủ mọi từ rồi mới lặp lại
+    function shuffleLockWords(words) {
+      const a = words.slice();
+      for (let i = a.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [a[i], a[j]] = [a[j], a[i]];
+      }
+      return a;
+    }
+
     function setLockOrderMode(mode) {
-      lockOrderMode = mode === 'shuffle' ? 'shuffle' : 'order';
+      const next = mode === 'shuffle' ? 'shuffle' : 'order';
+      if (next === lockOrderMode) return;
+      lockOrderMode = next;
       try { localStorage.setItem('hanyu_lock_order_mode', lockOrderMode); } catch (e) {}
       updateLockModeButtons();
       if (lockAudio && lockWords.length) {
@@ -10228,6 +10279,10 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
           const cur = lockHistory[lockPos];
           const found = lockWords.findIndex(x => x.zh === cur.zh && x.vi === cur.vi);
           if (found >= 0) lockSeqIdx = found;
+        } else if (lockHistory[lockPos]) {
+          const cur = lockHistory[lockPos];
+          lockHistory = [cur, ...shuffleLockWords(lockWords.filter(x => x !== cur))];
+          lockPos = 0;
         }
         showLockWord();
       }
@@ -10235,44 +10290,159 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
     if (lockModeOrderBtn) lockModeOrderBtn.addEventListener('click', () => setLockOrderMode('order'));
     if (lockModeShuffleBtn) lockModeShuffleBtn.addEventListener('click', () => setLockOrderMode('shuffle'));
 
-    // Tạo file WAV 10 giây gần như không nghe thấy (Chrome yêu cầu tối thiểu 5 giây)
+    // WAV 16-bit: sóng sin 20Hz, biên độ 64 (~-54dB), tai người gần như không nghe được.
+    // Phải lớn hơn ngưỡng im lặng của Chrome (~-72dB), nếu không trang chạy nền sẽ bị đóng băng và nút ⏭ ngừng phản hồi.
     function makeQuietWavUrl() {
-      const rate = 8000, n = rate * 10, v = new DataView(new ArrayBuffer(44 + n * 2));
+      const rate = 8000, n = rate * 30, v = new DataView(new ArrayBuffer(44 + n * 2));
       const text = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
       text(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); text(8, 'WAVEfmt ');
       v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
       v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
       v.setUint16(32, 2, true); v.setUint16(34, 16, true);
       text(36, 'data'); v.setUint32(40, n * 2, true);
-      for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, (i % 2) ? 2 : -2, true);
+      for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.round(64 * Math.sin(2 * Math.PI * 20 * i / rate)), true);
       return URL.createObjectURL(new Blob([v], { type: 'audio/wav' }));
     }
 
-    // Vẽ chữ Hán cỡ rất to màu xanh lam sáng (#38bdf8) trên nền tối (#0f172a)
+    // Vẽ chữ Hán nét mảnh (weight 400), màu xanh lam sáng (#38bdf8) trên nền tối (#0f172a)
+    // Nét đẹp (khải thư): vẽ từ dữ liệu nét của hanzi-writer, vì Android thường không có font Khải
+    const lockFontPrintBtn = document.getElementById('lockFontPrint');
+    const lockFontPrettyBtn = document.getElementById('lockFontPretty');
+    const lockGlyphs = new Map();
+    const LOCK_GLYPH_CACHE = 'hanyu-glyphs';
+    let lockFontStyle = 'print';
+    try { if (localStorage.getItem('hanyu_lock_font_style') === 'pretty') lockFontStyle = 'pretty'; } catch (e) {}
+    const isHanChar = ch => /\p{Script=Han}/u.test(ch);
+
+    async function loadLockGlyph(ch) {
+      if (lockGlyphs.has(ch)) return;
+      try {
+        const url = 'https://cdn.jsdelivr.net/npm/hanzi-writer-data@2.0/' + encodeURIComponent(ch) + '.json';
+        let cache = null, res = null;
+        try { cache = await caches.open(LOCK_GLYPH_CACHE); res = await cache.match(url); } catch (e) {}
+        if (!res) {
+          res = await fetch(url);
+          if (!res.ok) return;
+          if (cache) cache.put(url, res.clone()).catch(() => {});
+        }
+        const data = await res.json();
+        lockGlyphs.set(ch, data.strokes);
+      } catch (e) {}
+    }
+
+    // Tải trước cả bài để khi khóa màn hình đổi từ được ngay, không cần chờ mạng
+    async function preloadLockGlyphs() {
+      if (lockFontStyle !== 'pretty') return;
+      const chars = [...new Set(lockWords.flatMap(w => Array.from(w.zh).filter(isHanChar)))];
+      for (let i = 0; i < chars.length; i += 6) {
+        await Promise.all(chars.slice(i, i + 6).map(loadLockGlyph));
+        if (lockAudio) showLockWord();
+      }
+    }
+
+    function hasPrettyGlyphs(zh) {
+      return Array.from(String(zh || '')).every(ch => !isHanChar(ch) || lockGlyphs.has(ch));
+    }
+
+    function updateLockFontButtons() {
+      [[lockFontPrintBtn, 'print'], [lockFontPrettyBtn, 'pretty']].forEach(([b, style]) => {
+        if (!b) return;
+        const on = lockFontStyle === style;
+        b.style.background = on ? '#38bdf8' : '#ffffff';
+        b.style.fontWeight = on ? '700' : '600';
+        b.style.borderColor = on ? '#0284c7' : 'var(--border)';
+      });
+    }
+    updateLockFontButtons();
+
+    function setLockFontStyle(style) {
+      lockFontStyle = style;
+      try { localStorage.setItem('hanyu_lock_font_style', style); } catch (e) {}
+      updateLockFontButtons();
+      if (lockAudio) { showLockWord(); preloadLockGlyphs(); }
+    }
+    if (lockFontPrintBtn) lockFontPrintBtn.addEventListener('click', () => setLockFontStyle('print'));
+    if (lockFontPrettyBtn) lockFontPrettyBtn.addEventListener('click', () => setLockFontStyle('pretty'));
+
     function makeHanziArtwork(zh) {
+      const text = String(zh || '');
+      const pretty = lockFontStyle === 'pretty' && hasPrettyGlyphs(text);
+      const key = (pretty ? 'pretty:' : 'print:') + text;
+      if (lockArtworkCache.has(key)) return lockArtworkCache.get(key);
       const c = document.createElement('canvas');
       c.width = c.height = 512;
       const g = c.getContext('2d');
       g.fillStyle = '#0f172a';
       g.fillRect(0, 0, 512, 512);
-      const chars = Array.from(String(zh || ''));
+      const chars = Array.from(text);
       const per = chars.length <= 3 ? chars.length : Math.ceil(chars.length / 2);
       const lines = [];
       for (let i = 0; i < chars.length; i += per) lines.push(chars.slice(i, i + per).join(''));
       let size;
       if (lines.length === 1) {
-        size = per === 1 ? 380 : per === 2 ? 240 : 166;
+        size = per === 1 ? 390 : per === 2 ? 228 : 160;
       } else {
-        size = Math.min(195, Math.floor(496 / per));
+        size = Math.min(198, Math.floor(468 / per));
       }
       g.fillStyle = '#38bdf8';
-      g.shadowColor = 'rgba(56, 189, 248, 0.35)';
-      g.shadowBlur = 12;
       g.textAlign = 'center';
       g.textBaseline = 'middle';
-      g.font = `700 ${size}px "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif`;
-      lines.forEach((t, i) => g.fillText(t, 256, 256 + (i - (lines.length - 1) / 2) * size * 1.04, 496));
-      return c.toDataURL('image/png');
+      g.font = `400 ${size}px "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif`;
+      lines.forEach((t, i) => {
+        const y = 256 + (i - (lines.length - 1) / 2) * size * 1.06;
+        if (!pretty) { g.fillText(t, 256, y, 472); return; }
+        const list = Array.from(t);
+        const cell = Math.min(size, 472 / list.length);
+        list.forEach((ch, j) => {
+          const x = 256 + (j - (list.length - 1) / 2) * cell;
+          if (!lockGlyphs.has(ch)) { g.fillText(ch, x, y, cell); return; }
+          g.save();
+          g.translate(x - cell / 2, y - cell / 2);
+          g.scale(cell / 1024, cell / 1024);
+          g.translate(0, 900);
+          g.scale(1, -1);
+          lockGlyphs.get(ch).forEach(d => g.fill(new Path2D(d)));
+          g.restore();
+        });
+      });
+      const dataUrl = c.toDataURL('image/png');
+      if (lockArtworkCache.size > 150) {
+        const firstKey = lockArtworkCache.keys().next().value;
+        lockArtworkCache.delete(firstKey);
+      }
+      lockArtworkCache.set(key, dataUrl);
+      return dataUrl;
+    }
+
+    function clearLockPositionStateOnce() {
+      try {
+        if ('mediaSession' in navigator && typeof navigator.mediaSession.setPositionState === 'function') {
+          navigator.mediaSession.setPositionState();
+        }
+      } catch (e) {}
+    }
+
+    function bindLockMediaHandlers() {
+      if (!('mediaSession' in navigator)) return;
+      const ms = navigator.mediaSession;
+      const handlers = {
+        play: () => {
+          lockUserPaused = false;
+          if (lockAudio) lockAudio.play().catch(() => {});
+          ms.playbackState = 'playing';
+        },
+        pause: () => {
+          lockUserPaused = true;
+          if (lockAudio) lockAudio.pause();
+          ms.playbackState = 'paused';
+        },
+        stop: stopLockVocab,
+        nexttrack: () => { try { nextLockWord(); } catch (e) {} },
+        previoustrack: () => { try { prevLockWord(); } catch (e) {} }
+      };
+      Object.entries(handlers).forEach(([a, f]) => {
+        try { ms.setActionHandler(a, f); } catch (e) {}
+      });
     }
 
     function showLockWord() {
@@ -10280,15 +10450,26 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       if (!w) return;
       const modeText = lockOrderMode === 'order'
         ? `${lockSeqIdx + 1}/${lockWords.length} · Theo danh sách`
-        : 'Ngẫu nhiên';
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: w.zh,
-        artist: [w.py, w.vi].filter(Boolean).join(' · '),
-        album: `${currentLockLesson} · ${modeText} · Bấm ⏭ để đổi từ`,
-        artwork: [{ src: makeHanziArtwork(w.zh), sizes: '512x512', type: 'image/png' }]
-      });
+        : `${lockPos + 1}/${lockWords.length} · Ngẫu nhiên`;
+      const progress = `${(lockOrderMode === 'order' ? lockSeqIdx : lockPos) + 1}/${lockWords.length}`;
+      try {
+        let artSrc = '';
+        try { artSrc = makeHanziArtwork(w.zh); } catch (e) {}
+        const meta = {
+          title: w.zh,
+          artist: [progress, w.py, w.vi].filter(Boolean).join(' · '),
+          album: `${currentLockLesson} · ${modeText} · Bấm ⏭ để đổi từ`
+        };
+        if (artSrc) meta.artwork = [{ src: artSrc, sizes: '512x512', type: 'image/png' }];
+        navigator.mediaSession.metadata = new MediaMetadata(meta);
+        navigator.mediaSession.playbackState = lockUserPaused ? 'paused' : 'playing';
+      } catch (e) {}
       if (lockVocabStatus) {
-        lockVocabStatus.textContent = `✓ Đang bật v63 (${modeText}): ${w.zh}${w.py ? ' · ' + w.py : ''} · ${w.vi}`;
+        lockVocabStatus.textContent = `✓ Đang bật offline v70 (${modeText}): ${w.zh}${w.py ? ' · ' + w.py : ''} · ${w.vi}`;
+        if (lockFontStyle === 'pretty' && !hasPrettyGlyphs(w.zh)) lockVocabStatus.textContent += ' (chưa tải được nét đẹp, tạm dùng chữ in)';
+      }
+      if (document.visibilityState === 'visible') {
+        playLockStrokeAnimation(w);
       }
     }
 
@@ -10296,18 +10477,18 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       if (!lockWords.length) return;
       if (lockOrderMode === 'order') {
         lockSeqIdx = (lockSeqIdx + 1) % lockWords.length;
-        const nextW = lockWords[lockSeqIdx];
-        lockHistory = [nextW];
+        lockHistory = [lockWords[lockSeqIdx]];
         lockPos = 0;
         showLockWord();
         return;
       }
       if (lockPos < lockHistory.length - 1) { lockPos++; showLockWord(); return; }
+      // Hết lượt (hoặc mới bật): xáo lượt mới, tránh lặp ngay từ vừa xem
       const last = lockHistory[lockPos];
-      const pool = lockWords.length > 1 ? lockWords.filter(x => x !== last) : lockWords;
-      lockHistory.push(pool[Math.floor(Math.random() * pool.length)]);
-      if (lockHistory.length > 50) lockHistory.shift();
-      lockPos = lockHistory.length - 1;
+      const deck = shuffleLockWords(lockWords);
+      if (deck.length > 1 && deck[0] === last) deck.push(deck.shift());
+      lockHistory = deck;
+      lockPos = 0;
       showLockWord();
     }
 
@@ -10315,8 +10496,7 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       if (!lockWords.length) return;
       if (lockOrderMode === 'order') {
         lockSeqIdx = (lockSeqIdx - 1 + lockWords.length) % lockWords.length;
-        const prevW = lockWords[lockSeqIdx];
-        lockHistory = [prevW];
+        lockHistory = [lockWords[lockSeqIdx]];
         lockPos = 0;
         showLockWord();
         return;
@@ -10325,9 +10505,11 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
     }
 
     function stopLockVocab() {
+      lockUserPaused = false;
       if (!lockAudio) return;
       lockAudio.pause();
-      URL.revokeObjectURL(lockAudio.src);
+      if (lockAudio._lockSrcUrl) { try { URL.revokeObjectURL(lockAudio._lockSrcUrl); } catch (e) {} lockAudio._lockSrcUrl = null; }
+      else { try { URL.revokeObjectURL(lockAudio.src); } catch (e) {} }
       lockAudio.removeAttribute('src');
       lockAudio.load();
       lockAudio = null;
@@ -10338,6 +10520,7 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       navigator.mediaSession.playbackState = 'none';
       if (lockVocabStartBtn) lockVocabStartBtn.textContent = 'Bật hiển thị từ trên màn hình khóa';
       if (lockVocabControls) lockVocabControls.style.display = 'none';
+      if (lockVocabStrokeBox) { lockVocabStrokeBox.style.display = 'none'; lockStrokeRunId++; }
       if (lockVocabStatus) lockVocabStatus.textContent = 'Đã tắt';
     }
 
@@ -10368,8 +10551,8 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
         lockHistory = [];
         lockPos = 0;
         lockSeqIdx = -1;
+        lockUserPaused = false;
         try {
-          // Đóng thông báo cũ (nếu còn) khi quay lại thẻ phát nhạc
           if ('serviceWorker' in navigator) {
             const reg = await navigator.serviceWorker.getRegistration();
             if (reg) {
@@ -10379,20 +10562,31 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
           }
         } catch (e) {}
         try {
-          lockAudio = new Audio(makeQuietWavUrl());
-          lockAudio.loop = true;
+          const domAudio = document.getElementById('lockMediaAudio');
+          if (domAudio) {
+            if (domAudio._lockSrcUrl) { try { URL.revokeObjectURL(domAudio._lockSrcUrl); } catch (e) {} }
+            const srcUrl = makeQuietWavUrl();
+            domAudio._lockSrcUrl = srcUrl;
+            domAudio.src = srcUrl;
+            domAudio.loop = true;
+            domAudio.volume = 1;
+            lockAudio = domAudio;
+          } else {
+            lockAudio = new Audio(makeQuietWavUrl());
+            lockAudio.loop = true;
+          }
+          if (!lockAudio._hasLockEndedListener) {
+            lockAudio._hasLockEndedListener = true;
+            lockAudio.addEventListener('ended', () => {
+              if (lockAudio && !lockUserPaused) lockAudio.play().catch(() => {});
+            });
+          }
           await lockAudio.play();
-          const ms = navigator.mediaSession;
-          const handlers = {
-            play: () => { lockAudio.play(); ms.playbackState = 'playing'; },
-            pause: () => { lockAudio.pause(); ms.playbackState = 'paused'; },
-            stop: stopLockVocab,
-            nexttrack: nextLockWord,
-            previoustrack: prevLockWord
-          };
-          Object.entries(handlers).forEach(([a, f]) => { try { ms.setActionHandler(a, f); } catch (e) {} });
-          ms.playbackState = 'playing';
+          bindLockMediaHandlers();
+          clearLockPositionStateOnce();
+          navigator.mediaSession.playbackState = 'playing';
           nextLockWord();
+          preloadLockGlyphs();
           lockVocabStartBtn.textContent = 'Tắt hiển thị trên màn hình khóa';
           if (lockVocabControls) lockVocabControls.style.display = 'flex';
         } catch (e) {
