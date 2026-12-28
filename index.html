@@ -10175,13 +10175,18 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
           refreshingForUpdate = true;
           try { window.location.reload(); } catch (e) {}
         });
-        navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((reg) => {
+        navigator.serviceWorker.register('./sw.js?v=61', { updateViaCache: 'none' }).then((reg) => {
           if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
         }).catch(() => {});
       });
     }
 
-    // --- Từ vựng trên màn hình khóa (Thông báo ảnh ngang cỡ lớn + nút Đổi từ) ---
+    // --- Từ vựng trên màn hình khóa v61 (Thông báo ảnh ngang PNG qua URL + nút Đổi từ chạy nền) ---
+    const LOCK_TAG_CLIENT = 'hanyu-lock-vocab';
+    const LOCK_DB_NAME = 'hanyu-lock-vocab';
+    const LOCK_STORE_NAME = 'state';
+    const LOCK_IMG_CACHE = 'hanyu-lock-banner-v61';
+    const LOCK_IMG_PATH = '/lock-banner.png';
     const lockVocabStartBtn = document.getElementById('lockVocabStart');
     const lockVocabStatus = document.getElementById('lockVocabStatus');
     const lockVocabControls = document.getElementById('lockVocabControls');
@@ -10190,6 +10195,33 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
     const lockVocabSpeakBtn = document.getElementById('lockVocabSpeak');
     let lockNotifActive = false;
     let lockCurrentWord = null;
+    let lockClientState = null;
+
+    function openLockDBClient() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(LOCK_DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          if (!req.result.objectStoreNames.contains(LOCK_STORE_NAME)) {
+            req.result.createObjectStore(LOCK_STORE_NAME);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function saveLockStateClient(state) {
+      try {
+        const db = await openLockDBClient();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(LOCK_STORE_NAME, 'readwrite');
+          if (state) tx.objectStore(LOCK_STORE_NAME).put(state, 'current');
+          else tx.objectStore(LOCK_STORE_NAME).delete('current');
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+      } catch (e) {}
+    }
 
     function wrapBannerText(ctx, text, maxWidth, maxLines) {
       const words = String(text || '').trim().split(/\s+/).filter(Boolean);
@@ -10210,7 +10242,7 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       return lines;
     }
 
-    function makeHanziArtwork(word, lesson) {
+    function makeHanziBannerCanvas(word, lesson, pos, total) {
       const W = 1024, H = 512;
       const c = document.createElement('canvas');
       c.width = W; c.height = H;
@@ -10220,30 +10252,31 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       const w = (typeof word === 'string') ? { zh: word, py: '', vi: '' } : (word || {});
       if (lesson) {
         g.save();
-        g.fillStyle = '#64748b';
+        g.fillStyle = '#94a3b8';
         g.font = '600 24px system-ui, -apple-system, sans-serif';
         g.textAlign = 'right';
         g.textBaseline = 'top';
-        g.fillText(String(lesson), W - 28, 18);
+        const label = total ? `${lesson} · ${pos + 1}/${total}` : String(lesson);
+        g.fillText(label, W - 28, 18);
         g.restore();
       }
       const chars = Array.from(String(w.zh || ''));
       let size;
-      if (chars.length <= 1) size = 310;
-      else if (chars.length === 2) size = 285;
+      if (chars.length <= 1) size = 320;
+      else if (chars.length === 2) size = 290;
       else if (chars.length === 3) size = 240;
       else if (chars.length === 4) size = 200;
       else size = Math.max(115, Math.floor(940 / chars.length));
       g.save();
       g.fillStyle = '#38bdf8';
-      g.shadowColor = 'rgba(56, 189, 248, 0.35)';
-      g.shadowBlur = 16;
+      g.shadowColor = 'rgba(56, 189, 248, 0.4)';
+      g.shadowBlur = 18;
       g.textAlign = 'center';
       g.textBaseline = 'middle';
       g.font = `700 ${size}px "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif`;
-      g.fillText(chars.join(''), W / 2, 198, W - 48);
+      g.fillText(chars.join(''), W / 2, 198, W - 44);
       g.restore();
-      g.fillStyle = 'rgba(56, 189, 248, 0.25)';
+      g.fillStyle = 'rgba(56, 189, 248, 0.3)';
       g.fillRect(80, 344, W - 160, 2);
       if (w.py) {
         g.fillStyle = '#e0f2fe';
@@ -10253,7 +10286,7 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
         g.fillText(String(w.py), W / 2, 386, W - 56);
       }
       if (w.vi) {
-        g.fillStyle = '#f8fafc';
+        g.fillStyle = '#ffffff';
         g.font = '600 34px system-ui, -apple-system, sans-serif';
         g.textAlign = 'center';
         g.textBaseline = 'middle';
@@ -10266,7 +10299,28 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
           g.fillText(lines[1], W / 2, baseY + 26, W - 64);
         }
       }
-      return c.toDataURL('image/png');
+      return c;
+    }
+
+    async function cacheBannerAndGetUrl(reg, word, lesson, pos, total) {
+      if (!('caches' in window)) return null;
+      try {
+        const canvas = makeHanziBannerCanvas(word, lesson, pos, total);
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+        if (!blob) return null;
+        const baseHref = new URL(`.${LOCK_IMG_PATH}`, reg.scope).href;
+        const url = `${baseHref}?t=${Date.now()}`;
+        const cache = await caches.open(LOCK_IMG_CACHE);
+        const resp = new Response(blob, {
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' }
+        });
+        await cache.put(baseHref, resp.clone());
+        await cache.put(url, resp);
+        return url;
+      } catch (e) {
+        return null;
+      }
     }
 
     function setLockVocabUI(active, word, lesson) {
@@ -10280,7 +10334,7 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       }
       if (lockVocabStatus) {
         if (active && word) {
-          lockVocabStatus.textContent = `Đang bật (${lesson || ''}): ${word.zh}${word.py ? ' · ' + word.py : ''} · ${word.vi}`;
+          lockVocabStatus.textContent = `✓ Đang bật v61 (${lesson || ''}): ${word.zh}${word.py ? ' · ' + word.py : ''} · ${word.vi}`;
         } else if (!active) {
           lockVocabStatus.textContent = 'Đã tắt';
         }
@@ -10289,12 +10343,39 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
 
     async function getLockSwReg() {
       if (!('serviceWorker' in navigator)) return null;
-      let reg = await navigator.serviceWorker.getRegistration();
-      if (!reg) {
-        reg = await navigator.serviceWorker.register('./sw.js');
-      }
+      const reg = await navigator.serviceWorker.register('./sw.js?v=61', { updateViaCache: 'none' });
+      try { await reg.update(); } catch (e) {}
       await navigator.serviceWorker.ready;
       return reg;
+    }
+
+    async function showLockNotificationDirect(reg, state, isInitial) {
+      const w = state.history[state.pos];
+      if (!w) return;
+      await saveLockStateClient(state);
+      const imageUrl = await cacheBannerAndGetUrl(reg, w, state.lesson, state.pos, state.history.length);
+      const bodyLines = [];
+      if (w.py) bodyLines.push(w.py);
+      if (w.vi) bodyLines.push(w.vi);
+      if (state.lesson) bodyLines.push(state.lesson);
+      const options = {
+        body: bodyLines.join('\n'),
+        icon: new URL('./icon-192.png', reg.scope).href,
+        badge: new URL('./icon-192.png', reg.scope).href,
+        tag: LOCK_TAG_CLIENT,
+        renotify: !!isInitial,
+        silent: !isInitial,
+        requireInteraction: true,
+        data: { active: true, version: 'v61' },
+        actions: [
+          { action: 'next', title: 'Đổi từ' },
+          { action: 'prev', title: 'Từ trước' },
+          { action: 'stop', title: 'Tắt' }
+        ]
+      };
+      if (imageUrl) options.image = imageUrl;
+      await reg.showNotification(w.zh, options);
+      setLockVocabUI(true, w, state.lesson);
     }
 
     if ('serviceWorker' in navigator) {
@@ -10306,24 +10387,47 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       });
     }
 
-    async function postLockSw(msg) {
+    async function stepLockClient(dir) {
+      if (!lockClientState || !lockClientState.words || !lockClientState.words.length) return;
+      const st = lockClientState;
+      if (dir === 'prev') {
+        if (st.pos > 0) st.pos -= 1;
+      } else {
+        if (st.pos < st.history.length - 1) {
+          st.pos += 1;
+        } else {
+          const last = st.history[st.pos];
+          const pool = st.words.length > 1
+            ? st.words.filter(x => !(last && x.zh === last.zh && x.vi === last.vi))
+            : st.words;
+          st.history.push(pool[Math.floor(Math.random() * pool.length)]);
+          if (st.history.length > 50) st.history.shift();
+          st.pos = st.history.length - 1;
+        }
+      }
       const reg = await getLockSwReg();
-      if (!reg) throw new Error('Trình duyệt chưa hỗ trợ Service Worker');
-      const target = reg.active || navigator.serviceWorker.controller || reg.waiting || reg.installing;
-      if (!target) throw new Error('Chưa sẵn sàng thông báo nền, hãy tải lại trang rồi thử lại');
-      target.postMessage(msg);
+      await showLockNotificationDirect(reg, st, false);
     }
 
     async function stopLockVocab() {
-      try { await postLockSw({ type: 'lock-vocab-stop' }); } catch (e) {}
+      lockClientState = null;
+      await saveLockStateClient(null);
+      try {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg) {
+          const list = await reg.getNotifications({ tag: LOCK_TAG_CLIENT });
+          list.forEach(n => n.close());
+          if (reg.active) reg.active.postMessage({ type: 'lock-vocab-stop' });
+        }
+      } catch (e) {}
       setLockVocabUI(false, null, '');
     }
 
     if (lockVocabPrevBtn) lockVocabPrevBtn.addEventListener('click', () => {
-      if (lockNotifActive) postLockSw({ type: 'lock-vocab-prev' }).catch(() => {});
+      if (lockNotifActive) stepLockClient('prev').catch(() => {});
     });
     if (lockVocabNextBtn) lockVocabNextBtn.addEventListener('click', () => {
-      if (lockNotifActive) postLockSw({ type: 'lock-vocab-next' }).catch(() => {});
+      if (lockNotifActive) stepLockClient('next').catch(() => {});
     });
     if (lockVocabSpeakBtn) lockVocabSpeakBtn.addEventListener('click', () => {
       if (lockNotifActive && lockCurrentWord && typeof speakChinese === 'function') speakChinese(lockCurrentWord.zh);
@@ -10349,19 +10453,18 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
         try {
           const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
           if (perm !== 'granted') {
-            lockVocabStatus.textContent = 'Bạn cần cho phép Thông báo cho trang web trong cài đặt trình duyệt để hiện trên màn hình khóa.';
+            lockVocabStatus.textContent = 'Bạn cần cho phép Thông báo cho trang web trong cài đặt trình duyệt.';
             return;
           }
+          const reg = await getLockSwReg();
           const initialWord = words[Math.floor(Math.random() * words.length)];
-          const banner = makeHanziArtwork(initialWord, currentDictLesson);
-          await postLockSw({
-            type: 'lock-vocab-start',
+          lockClientState = {
             lesson: currentDictLesson,
             words,
-            initialWord,
-            image: banner
-          });
-          setLockVocabUI(true, initialWord, currentDictLesson);
+            history: [initialWord],
+            pos: 0
+          };
+          await showLockNotificationDirect(reg, lockClientState, true);
         } catch (e) {
           lockVocabStatus.textContent = 'Không bật được: ' + (e && e.message ? e.message : 'lỗi không xác định');
         }
