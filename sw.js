@@ -1,67 +1,65 @@
-const CACHE_NAME = 'hanyu-pwa-v2';
-const CORE_ASSETS = [
-  './index.html',
-  './manifest.json',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
-  './icons/icon-512-maskable.png'
-];
-
-self.addEventListener('install', event => {
-  event.waitUntil((async () => {
-    const cache = await caches.open(CACHE_NAME);
-    await cache.addAll(CORE_ASSETS);
-    await self.skipWaiting();
-  })());
-});
-
-self.addEventListener('activate', event => {
-  event.waitUntil((async () => {
-    const keys = await caches.keys();
-    await Promise.all(keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key)));
-    await self.clients.claim();
-  })());
-});
-
-self.addEventListener('fetch', event => {
-  const request = event.request;
-  if (request.method !== 'GET') return;
-
-  const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
-
-  if (request.mode === 'navigate') {
-    event.respondWith((async () => {
-      try {
-        const response = await fetch(request);
-        if (response && response.ok) {
-          const cache = await caches.open(CACHE_NAME);
-          await cache.put('./index.html', response.clone());
-        }
-        return response;
-      } catch (error) {
-        return (await caches.match('./index.html')) ||
-               new Response('Ứng dụng chưa được lưu offline. Hãy mở ứng dụng khi có Internet ít nhất một lần.', {
-                 status: 503,
-                 headers: { 'Content-Type': 'text/plain; charset=utf-8' }
-               });
-      }
-    })());
-    return;
+const DB_NAME = 'hanyu-lock-vocab';
+const STORE = 'settings';
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function saveWords(value) {
+  const db = await openDB();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).put(value, 'active');
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+async function loadWords() {
+  const db = await openDB();
+  const value = await new Promise((resolve, reject) => {
+    const req = db.transaction(STORE).objectStore(STORE).get('active');
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  db.close();
+  return value;
+}
+self.addEventListener('install', event => { self.skipWaiting(); });
+self.addEventListener('activate', event => { event.waitUntil(self.clients.claim()); });
+self.addEventListener('message', event => {
+  if (event.data && event.data.type === 'SET_LOCK_VOCAB') {
+    event.waitUntil(saveWords({lesson:event.data.lesson, words:event.data.words || []}));
   }
-
-  event.respondWith((async () => {
-    const cached = await caches.match(request);
-    if (cached) return cached;
-    try {
-      const response = await fetch(request);
-      if (response && response.ok) {
-        const cache = await caches.open(CACHE_NAME);
-        await cache.put(request, response.clone());
-      }
-      return response;
-    } catch (error) {
-      return new Response('', { status: 504, statusText: 'Offline' });
-    }
-  })());
+});
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  if (event.action === 'next-word') {
+    event.waitUntil((async () => {
+      const saved = await loadWords();
+      const words = saved && saved.words ? saved.words : [];
+      if (!words.length) return;
+      const previous = event.notification.data && event.notification.data.zh;
+      let candidates = words.filter(w => w.zh !== previous);
+      if (!candidates.length) candidates = words;
+      const item = candidates[Math.floor(Math.random() * candidates.length)];
+      const regs = await self.registration;
+      await regs.showNotification('汉语 • ' + (saved.lesson || 'Từ vựng'), {
+        body: `${item.zh}  •  ${item.py || ''}\n${item.vi || ''}`,
+        tag: 'hanyu-lock-vocab',
+        renotify: true,
+        requireInteraction: true,
+        actions: [{action:'next-word', title:'Đổi từ'}],
+        data: {zh:item.zh}
+      });
+    })());
+  } else {
+    event.waitUntil(self.clients.matchAll({type:'window', includeUncontrolled:true}).then(list => {
+      if (list.length) return list[0].focus();
+      return self.clients.openWindow('./');
+    }));
+  }
 });
