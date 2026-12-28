@@ -3433,9 +3433,14 @@
           <button type="button" class="mode-btn" id="dictTypeAll">Tất cả</button>
         </div>
         <div id="lockVocabPanel" style="margin:10px 0;padding:12px;border:1px solid var(--border);border-radius:12px;background:#f8fafc">
-          <div style="font-weight:700;margin-bottom:6px">🔒 Từ vựng trên màn hình khóa</div>
-          <div style="font-size:12px;color:var(--muted);margin-bottom:8px">Chọn một bài rồi bấm bật. Trên màn hình khóa sẽ có thẻ phát nhạc hiện chữ Hán cỡ to; bấm ⏭ để đổi từ, ⏮ để xem lại từ trước, không cần mở khóa.</div>
-          <button type="button" id="lockVocabStart" style="width:100%;padding:10px;border:0;border-radius:9px;background:var(--primary);color:white;font-weight:700">Bật hiển thị từ trên màn hình khóa</button>
+          <div style="font-weight:700;margin-bottom:6px">🔒 Từ vựng trên màn hình khóa (Thông báo)</div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:8px">Chọn một bài rồi bấm bật. Thông báo trên màn hình khóa hiện ảnh ngang chữ Hán cỡ rất to màu xanh lam sáng kèm các nút <b>← Từ trước</b>, <b>🔄 Đổi từ</b> và <b>Tắt</b>.</div>
+          <button type="button" id="lockVocabStart" style="width:100%;padding:10px;border:0;border-radius:9px;background:var(--primary);color:white;font-weight:700">Bật thông báo trên màn hình khóa</button>
+          <div id="lockVocabControls" style="display:none;gap:8px;margin-top:8px">
+            <button type="button" id="lockVocabPrev" style="flex:1;padding:9px 8px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:600;cursor:pointer">← Từ trước</button>
+            <button type="button" id="lockVocabNext" style="flex:1.25;padding:9px 8px;border:0;border-radius:9px;background:#38bdf8;color:#0f172a;font-weight:700;cursor:pointer">🔄 Đổi từ</button>
+            <button type="button" id="lockVocabSpeak" style="flex:0.85;padding:9px 8px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:600;cursor:pointer">🔊 Đọc</button>
+          </div>
           <div id="lockVocabStatus" style="font-size:12px;color:var(--muted);margin-top:7px">Chưa bật</div>
         </div>
         <div class="dict-search-row">
@@ -10176,84 +10181,105 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       });
     }
 
-    // --- Từ vựng trên màn hình khóa (dùng điều khiển phát nhạc, bấm được khi đang khóa) ---
+    // --- Từ vựng trên màn hình khóa (Thông báo ảnh ngang cỡ lớn + nút Đổi từ) ---
     const lockVocabStartBtn = document.getElementById('lockVocabStart');
     const lockVocabStatus = document.getElementById('lockVocabStatus');
-    let lockWords = [], lockHistory = [], lockPos = 0, lockAudio = null;
+    const lockVocabControls = document.getElementById('lockVocabControls');
+    const lockVocabPrevBtn = document.getElementById('lockVocabPrev');
+    const lockVocabNextBtn = document.getElementById('lockVocabNext');
+    const lockVocabSpeakBtn = document.getElementById('lockVocabSpeak');
+    let lockNotifActive = false;
+    let lockCurrentWord = null;
 
-    // Tạo file WAV 10 giây gần như không nghe thấy (Chrome yêu cầu tối thiểu 5 giây)
-    function makeQuietWavUrl() {
-      const rate = 8000, n = rate * 10, v = new DataView(new ArrayBuffer(44 + n * 2));
-      const text = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
-      text(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); text(8, 'WAVEfmt ');
-      v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-      v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
-      v.setUint16(32, 2, true); v.setUint16(34, 16, true);
-      text(36, 'data'); v.setUint32(40, n * 2, true);
-      for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, (i % 2) ? 2 : -2, true);
-      return URL.createObjectURL(new Blob([v], { type: 'audio/wav' }));
-    }
-
-    // Vẽ chữ Hán cỡ to vào giữa ảnh (Android có thể cắt bớt mép trên và dưới)
     function makeHanziArtwork(zh) {
+      const W = 1024, H = 512;
       const c = document.createElement('canvas');
-      c.width = c.height = 512;
+      c.width = W; c.height = H;
       const g = c.getContext('2d');
-      g.fillStyle = '#0f172a'; g.fillRect(0, 0, 512, 512);
-      const chars = Array.from(zh);
-      const per = chars.length <= 3 ? chars.length : Math.ceil(chars.length / 2);
-      const lines = [];
-      for (let i = 0; i < chars.length; i += per) lines.push(chars.slice(i, i + per).join(''));
-      const size = Math.floor(Math.min(lines.length === 1 ? 250 : 140, 480 / per));
-      g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.font = `700 ${size}px "Noto Sans SC", "PingFang SC", sans-serif`;
-      lines.forEach((t, i) => g.fillText(t, 256, 256 + (i - (lines.length - 1) / 2) * size * 1.08, 490));
+      g.fillStyle = '#0f172a';
+      g.fillRect(0, 0, W, H);
+      const chars = Array.from(String(zh || ''));
+      let size;
+      if (chars.length <= 1) size = 400;
+      else if (chars.length === 2) size = 340;
+      else if (chars.length === 3) size = 270;
+      else if (chars.length === 4) size = 220;
+      else size = Math.max(120, Math.floor(960 / chars.length));
+      g.fillStyle = '#38bdf8';
+      g.shadowColor = 'rgba(56, 189, 248, 0.35)';
+      g.shadowBlur = 16;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.font = `700 ${size}px "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif`;
+      g.fillText(chars.join(''), W / 2, H / 2, W - 36);
       return c.toDataURL('image/png');
     }
 
-    function showLockWord() {
-      const w = lockHistory[lockPos];
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: w.zh,
-        artist: [w.py, w.vi].filter(Boolean).join(' · '),
-        album: currentLockLesson,
-        artwork: [{ src: makeHanziArtwork(w.zh), sizes: '512x512', type: 'image/png' }]
-      });
-      lockVocabStatus.textContent = `Đang bật: ${w.zh} · ${w.py} · ${w.vi}`;
+    function setLockVocabUI(active, word, lesson) {
+      lockNotifActive = !!active;
+      lockCurrentWord = active && word ? word : null;
+      if (lockVocabStartBtn) {
+        lockVocabStartBtn.textContent = active ? 'Tắt thông báo trên màn hình khóa' : 'Bật thông báo trên màn hình khóa';
+      }
+      if (lockVocabControls) {
+        lockVocabControls.style.display = active ? 'flex' : 'none';
+      }
+      if (lockVocabStatus) {
+        if (active && word) {
+          lockVocabStatus.textContent = `Đang bật (${lesson || ''}): ${word.zh}${word.py ? ' · ' + word.py : ''} · ${word.vi}`;
+        } else if (!active) {
+          lockVocabStatus.textContent = 'Đã tắt';
+        }
+      }
     }
 
-    let currentLockLesson = '';
-    function nextLockWord() {
-      if (lockPos < lockHistory.length - 1) { lockPos++; showLockWord(); return; }
-      const last = lockHistory[lockPos];
-      const pool = lockWords.length > 1 ? lockWords.filter(x => x !== last) : lockWords;
-      lockHistory.push(pool[Math.floor(Math.random() * pool.length)]);
-      if (lockHistory.length > 50) lockHistory.shift();
-      lockPos = lockHistory.length - 1;
-      showLockWord();
+    async function getLockSwReg() {
+      if (!('serviceWorker' in navigator)) return null;
+      let reg = await navigator.serviceWorker.getRegistration();
+      if (!reg) {
+        reg = await navigator.serviceWorker.register('./sw.js');
+      }
+      await navigator.serviceWorker.ready;
+      return reg;
     }
-    function prevLockWord() { if (lockPos > 0) { lockPos--; showLockWord(); } }
 
-    function stopLockVocab() {
-      if (!lockAudio) return;
-      lockAudio.pause();
-      URL.revokeObjectURL(lockAudio.src);
-      lockAudio.removeAttribute('src'); lockAudio.load();
-      lockAudio = null;
-      ['play', 'pause', 'stop', 'nexttrack', 'previoustrack'].forEach(a => {
-        try { navigator.mediaSession.setActionHandler(a, null); } catch (e) {}
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', event => {
+        const d = event.data || {};
+        if (d.type === 'lock-vocab-state') {
+          setLockVocabUI(d.active, d.word, d.lesson);
+        }
       });
-      navigator.mediaSession.metadata = null;
-      navigator.mediaSession.playbackState = 'none';
-      lockVocabStartBtn.textContent = 'Bật hiển thị từ trên màn hình khóa';
-      lockVocabStatus.textContent = 'Đã tắt';
     }
+
+    async function postLockSw(msg) {
+      const reg = await getLockSwReg();
+      if (!reg) throw new Error('Trình duyệt chưa hỗ trợ Service Worker');
+      const target = reg.active || navigator.serviceWorker.controller || reg.waiting || reg.installing;
+      if (!target) throw new Error('Chưa sẵn sàng thông báo nền, hãy tải lại trang rồi thử lại');
+      target.postMessage(msg);
+    }
+
+    async function stopLockVocab() {
+      try { await postLockSw({ type: 'lock-vocab-stop' }); } catch (e) {}
+      setLockVocabUI(false, null, '');
+    }
+
+    if (lockVocabPrevBtn) lockVocabPrevBtn.addEventListener('click', () => {
+      if (lockNotifActive) postLockSw({ type: 'lock-vocab-prev' }).catch(() => {});
+    });
+    if (lockVocabNextBtn) lockVocabNextBtn.addEventListener('click', () => {
+      if (lockNotifActive) postLockSw({ type: 'lock-vocab-next' }).catch(() => {});
+    });
+    if (lockVocabSpeakBtn) lockVocabSpeakBtn.addEventListener('click', () => {
+      if (lockNotifActive && lockCurrentWord && typeof speakChinese === 'function') speakChinese(lockCurrentWord.zh);
+    });
 
     if (lockVocabStartBtn) {
       lockVocabStartBtn.addEventListener('click', async () => {
-        if (lockAudio) { stopLockVocab(); return; }
-        if (!('mediaSession' in navigator) || !('MediaMetadata' in window)) {
-          lockVocabStatus.textContent = 'Trình duyệt này chưa hỗ trợ điều khiển trên màn hình khóa.';
+        if (lockNotifActive) { await stopLockVocab(); return; }
+        if (!('Notification' in window) || !('serviceWorker' in navigator)) {
+          lockVocabStatus.textContent = 'Trình duyệt này chưa hỗ trợ thông báo trên màn hình khóa.';
           return;
         }
         if (currentDictLesson === 'ALL') {
@@ -10261,31 +10287,28 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
           return;
         }
         const selected = (DATA[currentDictLesson] && DATA[currentDictLesson].words) || [];
-        lockWords = selected.filter(x => x && x.zh && x.vi).map(x => ({ zh: String(x.zh), py: String(x.py || ''), vi: String(x.vi) }));
-        if (!lockWords.length) {
+        const words = selected.filter(x => x && x.zh && x.vi).map(x => ({ zh: String(x.zh), py: String(x.py || ''), vi: String(x.vi) }));
+        if (!words.length) {
           lockVocabStatus.textContent = 'Bài này chưa có dữ liệu từ vựng.';
           return;
         }
-        currentLockLesson = currentDictLesson;
-        lockHistory = []; lockPos = 0;
         try {
-          lockAudio = new Audio(makeQuietWavUrl());
-          lockAudio.loop = true;
-          await lockAudio.play();
-          const ms = navigator.mediaSession;
-          const handlers = {
-            play: () => { lockAudio.play(); ms.playbackState = 'playing'; },
-            pause: () => { lockAudio.pause(); ms.playbackState = 'paused'; },
-            stop: stopLockVocab,
-            nexttrack: nextLockWord,
-            previoustrack: prevLockWord
-          };
-          Object.entries(handlers).forEach(([a, f]) => { try { ms.setActionHandler(a, f); } catch (e) {} });
-          ms.playbackState = 'playing';
-          nextLockWord();
-          lockVocabStartBtn.textContent = 'Tắt hiển thị trên màn hình khóa';
+          const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+          if (perm !== 'granted') {
+            lockVocabStatus.textContent = 'Bạn cần cho phép Thông báo cho trang web trong cài đặt trình duyệt để hiện trên màn hình khóa.';
+            return;
+          }
+          const initialWord = words[Math.floor(Math.random() * words.length)];
+          const banner = makeHanziArtwork(initialWord.zh);
+          await postLockSw({
+            type: 'lock-vocab-start',
+            lesson: currentDictLesson,
+            words,
+            initialWord,
+            image: banner
+          });
+          setLockVocabUI(true, initialWord, currentDictLesson);
         } catch (e) {
-          stopLockVocab();
           lockVocabStatus.textContent = 'Không bật được: ' + (e && e.message ? e.message : 'lỗi không xác định');
         }
       });
