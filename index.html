@@ -3434,7 +3434,7 @@
         </div>
         <div id="lockVocabPanel" style="margin:10px 0;padding:12px;border:1px solid var(--border);border-radius:12px;background:#f8fafc">
           <div style="font-weight:700;margin-bottom:6px">🔒 Từ vựng trên màn hình khóa (Thông báo)</div>
-          <div style="font-size:12px;color:var(--muted);margin-bottom:8px">Chọn một bài rồi bấm bật. Thông báo trên màn hình khóa hiện ảnh ngang chữ Hán cỡ rất to màu xanh lam sáng kèm các nút <b>← Từ trước</b>, <b>🔄 Đổi từ</b> và <b>Tắt</b>.</div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:8px">Chọn một bài rồi bấm bật. Thông báo trên màn hình khóa hiện đầy đủ <b>chữ Hán cỡ to màu xanh lam sáng + Pinyin + nghĩa tiếng Việt</b> kèm nút <b>Đổi từ</b> đặt đầu tiên để bấm thẳng không cần mở khóa.</div>
           <button type="button" id="lockVocabStart" style="width:100%;padding:10px;border:0;border-radius:9px;background:var(--primary);color:white;font-weight:700">Bật thông báo trên màn hình khóa</button>
           <div id="lockVocabControls" style="display:none;gap:8px;margin-top:8px">
             <button type="button" id="lockVocabPrev" style="flex:1;padding:9px 8px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:600;cursor:pointer">← Từ trước</button>
@@ -10191,27 +10191,81 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
     let lockNotifActive = false;
     let lockCurrentWord = null;
 
-    function makeHanziArtwork(zh) {
+    function wrapBannerText(ctx, text, maxWidth, maxLines) {
+      const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+      if (!words.length) return [];
+      const lines = [];
+      let current = '';
+      for (const w of words) {
+        const test = current ? current + ' ' + w : w;
+        if (ctx.measureText(test).width <= maxWidth) {
+          current = test;
+        } else {
+          if (current) lines.push(current);
+          current = w;
+          if (lines.length >= maxLines - 1) break;
+        }
+      }
+      if (current && lines.length < maxLines) lines.push(current);
+      return lines;
+    }
+
+    function makeHanziArtwork(word, lesson) {
       const W = 1024, H = 512;
       const c = document.createElement('canvas');
       c.width = W; c.height = H;
       const g = c.getContext('2d');
       g.fillStyle = '#0f172a';
       g.fillRect(0, 0, W, H);
-      const chars = Array.from(String(zh || ''));
+      const w = (typeof word === 'string') ? { zh: word, py: '', vi: '' } : (word || {});
+      if (lesson) {
+        g.save();
+        g.fillStyle = '#64748b';
+        g.font = '600 24px system-ui, -apple-system, sans-serif';
+        g.textAlign = 'right';
+        g.textBaseline = 'top';
+        g.fillText(String(lesson), W - 28, 18);
+        g.restore();
+      }
+      const chars = Array.from(String(w.zh || ''));
       let size;
-      if (chars.length <= 1) size = 400;
-      else if (chars.length === 2) size = 340;
-      else if (chars.length === 3) size = 270;
-      else if (chars.length === 4) size = 220;
-      else size = Math.max(120, Math.floor(960 / chars.length));
+      if (chars.length <= 1) size = 310;
+      else if (chars.length === 2) size = 285;
+      else if (chars.length === 3) size = 240;
+      else if (chars.length === 4) size = 200;
+      else size = Math.max(115, Math.floor(940 / chars.length));
+      g.save();
       g.fillStyle = '#38bdf8';
       g.shadowColor = 'rgba(56, 189, 248, 0.35)';
       g.shadowBlur = 16;
       g.textAlign = 'center';
       g.textBaseline = 'middle';
       g.font = `700 ${size}px "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif`;
-      g.fillText(chars.join(''), W / 2, H / 2, W - 36);
+      g.fillText(chars.join(''), W / 2, 198, W - 48);
+      g.restore();
+      g.fillStyle = 'rgba(56, 189, 248, 0.25)';
+      g.fillRect(80, 344, W - 160, 2);
+      if (w.py) {
+        g.fillStyle = '#e0f2fe';
+        g.font = '700 42px system-ui, -apple-system, sans-serif';
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(String(w.py), W / 2, 386, W - 56);
+      }
+      if (w.vi) {
+        g.fillStyle = '#f8fafc';
+        g.font = '600 34px system-ui, -apple-system, sans-serif';
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        const lines = wrapBannerText(g, w.vi, W - 64, 2);
+        const baseY = w.py ? 442 : 418;
+        if (lines.length === 1) {
+          g.fillText(lines[0], W / 2, baseY, W - 64);
+        } else {
+          g.fillText(lines[0], W / 2, baseY - 14, W - 64);
+          g.fillText(lines[1], W / 2, baseY + 26, W - 64);
+        }
+      }
       return c.toDataURL('image/png');
     }
 
@@ -10299,7 +10353,7 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
             return;
           }
           const initialWord = words[Math.floor(Math.random() * words.length)];
-          const banner = makeHanziArtwork(initialWord.zh);
+          const banner = makeHanziArtwork(initialWord, currentDictLesson);
           await postLockSw({
             type: 'lock-vocab-start',
             lesson: currentDictLesson,

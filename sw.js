@@ -1,4 +1,4 @@
-// Service Worker: Thông báo từ vựng trên màn hình khóa (ảnh ngang cỡ lớn + nút Đổi từ)
+// Service Worker: Thông báo từ vựng đầy đủ trên màn hình khóa (Đổi từ trực tiếp không cần mở khóa)
 const LOCK_TAG = 'hanyu-lock-vocab';
 const DB_NAME = 'hanyu-lock-vocab';
 const STORE_NAME = 'state';
@@ -53,28 +53,93 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
-async function makeHanziBannerDataUrl(zh) {
-  if (typeof OffscreenCanvas === 'undefined') return null;
+function wrapTextLines(ctx, text, maxWidth, maxLines) {
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const lines = [];
+  let current = '';
+  for (const w of words) {
+    const test = current ? current + ' ' + w : w;
+    if (ctx.measureText(test).width <= maxWidth) {
+      current = test;
+    } else {
+      if (current) lines.push(current);
+      current = w;
+      if (lines.length >= maxLines - 1) break;
+    }
+  }
+  if (current && lines.length < maxLines) lines.push(current);
+  return lines;
+}
+
+async function makeHanziBannerDataUrl(word, lesson, pos, total) {
+  if (typeof OffscreenCanvas === 'undefined' || !word) return null;
   try {
     const W = 1024, H = 512;
     const c = new OffscreenCanvas(W, H);
     const g = c.getContext('2d');
     g.fillStyle = '#0f172a';
     g.fillRect(0, 0, W, H);
-    const chars = Array.from(String(zh || ''));
+
+    // Dòng nhỏ góc trên phải: tên bài + vị trí
+    if (lesson) {
+      g.save();
+      g.fillStyle = '#64748b';
+      g.font = '600 24px system-ui, -apple-system, sans-serif';
+      g.textAlign = 'right';
+      g.textBaseline = 'top';
+      const label = total ? `${lesson} · ${pos + 1}/${total}` : String(lesson);
+      g.fillText(label, W - 28, 18);
+      g.restore();
+    }
+
+    // Chữ Hán cỡ rất to màu xanh lam sáng
+    const chars = Array.from(String(word.zh || ''));
     let size;
-    if (chars.length <= 1) size = 400;
-    else if (chars.length === 2) size = 340;
-    else if (chars.length === 3) size = 270;
-    else if (chars.length === 4) size = 220;
-    else size = Math.max(120, Math.floor(960 / chars.length));
+    if (chars.length <= 1) size = 310;
+    else if (chars.length === 2) size = 285;
+    else if (chars.length === 3) size = 240;
+    else if (chars.length === 4) size = 200;
+    else size = Math.max(115, Math.floor(940 / chars.length));
+
+    g.save();
     g.fillStyle = '#38bdf8';
     g.shadowColor = 'rgba(56, 189, 248, 0.35)';
     g.shadowBlur = 16;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.font = `700 ${size}px "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif`;
-    g.fillText(chars.join(''), W / 2, H / 2, W - 36);
+    g.fillText(chars.join(''), W / 2, 198, W - 48);
+    g.restore();
+
+    // Đường kẻ mảnh phân cách
+    g.fillStyle = 'rgba(56, 189, 248, 0.25)';
+    g.fillRect(80, 344, W - 160, 2);
+
+    // Pinyin + Nghĩa tiếng Việt đầy đủ ngay trong ảnh để không bao giờ bị cắt chữ
+    if (word.py) {
+      g.fillStyle = '#e0f2fe';
+      g.font = '700 42px system-ui, -apple-system, sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText(String(word.py), W / 2, 386, W - 56);
+    }
+
+    if (word.vi) {
+      g.fillStyle = '#f8fafc';
+      g.font = '600 34px system-ui, -apple-system, sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      const lines = wrapTextLines(g, word.vi, W - 64, 2);
+      const baseY = word.py ? 442 : 418;
+      if (lines.length === 1) {
+        g.fillText(lines[0], W / 2, baseY, W - 64);
+      } else {
+        g.fillText(lines[0], W / 2, baseY - 14, W - 64);
+        g.fillText(lines[1], W / 2, baseY + 26, W - 64);
+      }
+    }
+
     const blob = await c.convertToBlob({ type: 'image/png' });
     const buf = await blob.arrayBuffer();
     return 'data:image/png;base64,' + arrayBufferToBase64(buf);
@@ -90,27 +155,28 @@ async function broadcastState(payload) {
   }
 }
 
-async function showWordNotification(state, fallbackImageUrl) {
+async function showWordNotification(state, fallbackImageUrl, isInitial) {
   if (!state || !state.history || !state.history.length) return;
   const w = state.history[state.pos];
   if (!w) return;
-  const image = fallbackImageUrl || await makeHanziBannerDataUrl(w.zh);
+  const image = fallbackImageUrl || await makeHanziBannerDataUrl(w, state.lesson, state.pos, state.history.length);
   const bodyLines = [];
-  const line1 = [w.py, w.vi].filter(Boolean).join(' · ');
-  if (line1) bodyLines.push(line1);
+  if (w.py) bodyLines.push(w.py);
+  if (w.vi) bodyLines.push(w.vi);
   if (state.lesson) bodyLines.push(state.lesson);
   const options = {
     body: bodyLines.join('\n'),
     icon: './icon-192.png',
     badge: './icon-192.png',
     tag: LOCK_TAG,
-    renotify: false,
-    silent: true,
+    renotify: !!isInitial,
+    silent: !isInitial,
+    vibrate: [],
     requireInteraction: true,
     data: { active: true },
     actions: [
-      { action: 'prev', title: '← Từ trước' },
-      { action: 'next', title: '🔄 Đổi từ' },
+      { action: 'next', title: 'Đổi từ' },
+      { action: 'prev', title: 'Từ trước' },
       { action: 'stop', title: 'Tắt' }
     ]
   };
@@ -168,7 +234,7 @@ self.addEventListener('message', event => {
         state.history = [state.words[Math.floor(Math.random() * state.words.length)]];
       }
       await setLockState(state);
-      await showWordNotification(state, data.image || null);
+      await showWordNotification(state, data.image || null, true);
     })());
   } else if (data.type === 'lock-vocab-next') {
     event.waitUntil((async () => {
@@ -176,7 +242,7 @@ self.addEventListener('message', event => {
       if (!state) return;
       advanceState(state, 'next');
       await setLockState(state);
-      await showWordNotification(state, data.image || null);
+      await showWordNotification(state, data.image || null, false);
     })());
   } else if (data.type === 'lock-vocab-prev') {
     event.waitUntil((async () => {
@@ -184,7 +250,7 @@ self.addEventListener('message', event => {
       if (!state) return;
       advanceState(state, 'prev');
       await setLockState(state);
-      await showWordNotification(state, data.image || null);
+      await showWordNotification(state, data.image || null, false);
     })());
   } else if (data.type === 'lock-vocab-stop') {
     event.waitUntil((async () => {
@@ -203,7 +269,7 @@ self.addEventListener('notificationclick', event => {
       if (!state) return;
       advanceState(state, action);
       await setLockState(state);
-      await showWordNotification(state, null);
+      await showWordNotification(state, null, false);
     })());
     return;
   }
