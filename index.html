@@ -1367,6 +1367,9 @@
       font-size: 12px;
       color: var(--muted);
     }
+    #lockVocabDetails { margin: 0 12px; border: 1px solid var(--border); border-radius: 10px; background: #f8fafc; }
+    #lockVocabDetails > summary { padding: 8px 12px; font-size: 13px; font-weight: 700; cursor: pointer; }
+    #lockVocabPanel { padding: 4px 12px 10px; max-height: 38vh; overflow-y: auto; }
     .dict-search-row {
       display: flex;
       align-items: center;
@@ -3433,8 +3436,9 @@
           <button type="button" class="mode-btn" id="dictTypeSentences">Câu</button>
           <button type="button" class="mode-btn" id="dictTypeAll">Tất cả</button>
         </div>
-        <div id="lockVocabPanel" style="margin:10px 0;padding:12px;border:1px solid var(--border);border-radius:12px;background:#f8fafc">
-          <div style="font-weight:700;margin-bottom:6px">🔒 Từ vựng trên màn hình khóa (Thẻ phát nhạc)</div>
+        <details id="lockVocabDetails">
+          <summary>🔒 Từ vựng trên màn hình khóa</summary>
+          <div id="lockVocabPanel">
           <div style="font-size:12px;color:var(--muted);margin-bottom:8px">Chọn một bài và chế độ phát rồi bấm bật. Trên màn hình khóa, thẻ phát nhạc hiện ảnh chữ Hán cỡ rất to màu xanh lam sáng; bấm ⏭ để <b>đổi từ</b>, ⏮ xem lại từ trước, không cần mở khóa.</div>
           <div style="display:flex;gap:8px;margin-bottom:8px">
             <button type="button" id="lockModeOrder" style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background:#38bdf8;color:#0f172a;font-weight:700;font-size:13px;cursor:pointer">📋 Theo danh sách</button>
@@ -3445,6 +3449,7 @@
             <button type="button" id="lockFontPretty" style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:600;font-size:13px;cursor:pointer">✍️ Nét đẹp</button>
           </div>
           <button type="button" id="lockVocabStart" style="width:100%;padding:10px;border:0;border-radius:9px;background:var(--primary);color:white;font-weight:700;cursor:pointer">Bật hiển thị từ trên màn hình khóa</button>
+          <button type="button" id="notiVocabStart" style="width:100%;margin-top:8px;padding:10px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:700;cursor:pointer">🔕 Bật bằng thông báo (không phát nhạc)</button>
           <div id="lockVocabStrokeBox" style="display:none;margin-top:10px;padding:14px 10px;border-radius:12px;background:#0f172a;text-align:center">
             <div id="lockVocabStrokeGrid" style="display:flex;flex-wrap:wrap;justify-content:center;gap:8px;min-height:100px;align-items:center"></div>
             <div id="lockVocabStrokeMeta" style="margin-top:6px;font-size:13px;color:#e0f2fe;font-weight:600"></div>
@@ -3457,7 +3462,8 @@
           </div>
           <div id="lockVocabStatus" style="font-size:12px;color:var(--muted);margin-top:7px">Chưa bật</div>
           <audio id="lockMediaAudio" playsinline preload="auto" loop style="display:none"></audio>
-        </div>
+          </div>
+        </details>
         <div class="dict-search-row">
           <input type="text" class="dict-search-input" id="dictSearchInput" placeholder="Tìm chữ Hán, Pinyin hoặc nghĩa tiếng Việt..." autocomplete="off" />
           <button type="button" class="dict-clear-btn" id="dictClearBtn">Xóa</button>
@@ -10190,7 +10196,7 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
           refreshingForUpdate = true;
           try { window.location.reload(); } catch (e) {}
         });
-        navigator.serviceWorker.register('./sw.js?v=70', { updateViaCache: 'none' }).then((reg) => {
+        navigator.serviceWorker.register('./sw.js?v=75', { updateViaCache: 'none' }).then((reg) => {
           if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
         }).catch(() => {});
       });
@@ -10431,10 +10437,10 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
           if (lockAudio) lockAudio.play().catch(() => {});
           ms.playbackState = 'playing';
         },
+        // Không dừng âm thanh khi bấm ⏸: dừng thì Android sẽ đóng băng trang và ⏭ mất tác dụng
         pause: () => {
-          lockUserPaused = true;
-          if (lockAudio) lockAudio.pause();
-          ms.playbackState = 'paused';
+          if (lockAudio && lockAudio.paused) lockAudio.play().catch(() => {});
+          ms.playbackState = 'playing';
         },
         stop: stopLockVocab,
         nexttrack: () => { try { nextLockWord(); } catch (e) {} },
@@ -10595,6 +10601,94 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
         }
       });
     }
+    // --- Học từ bằng thông báo: không phát âm thanh nên không làm dừng app khác ---
+    const notiBtn = document.getElementById('notiVocabStart');
+
+    function setNotiButton(on) {
+      notiBtn.dataset.on = on ? '1' : '';
+      notiBtn.textContent = on ? 'Tắt thông báo từ vựng' : '🔕 Bật bằng thông báo (không phát nhạc)';
+    }
+
+    // Khung ảnh lớn của thông báo Android tỉ lệ 2:1, ghép thêm nền hai bên để không bị cắt chữ
+    function makeWideArtwork(src) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+          const c = document.createElement('canvas');
+          c.width = 720; c.height = 360;
+          const g = c.getContext('2d');
+          g.fillStyle = '#0f172a';
+          g.fillRect(0, 0, 720, 360);
+          g.drawImage(img, 180, 0, 360, 360);
+          resolve(c.toDataURL('image/png'));
+        };
+        img.onerror = reject;
+        img.src = src;
+      });
+    }
+
+    async function toggleNotiVocab() {
+      const status = lockVocabStatus;
+      if (!('serviceWorker' in navigator) || !('Notification' in window)) {
+        status.textContent = 'Trình duyệt này chưa hỗ trợ thông báo.';
+        return;
+      }
+      if (notiBtn.dataset.on) {
+        const reg = await navigator.serviceWorker.ready;
+        (await reg.getNotifications({ tag: 'hanyu-noti' })).forEach(n => n.close());
+        setNotiButton(false);
+        status.textContent = 'Đã tắt';
+        return;
+      }
+      const selected = (currentDictLesson !== 'ALL' && DATA[currentDictLesson] && DATA[currentDictLesson].words) || [];
+      const words = selected.filter(x => x && x.zh && x.vi).map(x => ({ zh: String(x.zh), py: String(x.py || ''), vi: String(x.vi) }));
+      if (!words.length) {
+        status.textContent = 'Hãy chọn một bài có từ vựng trong Từ điển trước.';
+        return;
+      }
+      if (await Notification.requestPermission() !== 'granted') {
+        status.textContent = 'Bạn cần cho phép thông báo trong cài đặt của app/trình duyệt.';
+        return;
+      }
+      stopLockVocab();
+      status.textContent = 'Đang chuẩn bị chữ cho cả bài…';
+      lockWords = words;
+      await preloadLockGlyphs();
+      for (const w of words) {
+        w.icon = makeHanziArtwork(w.zh);
+        w.image = await makeWideArtwork(w.icon);
+      }
+      const reg = await navigator.serviceWorker.ready;
+      await new Promise((resolve, reject) => {
+        const ch = new MessageChannel();
+        const timer = setTimeout(() => reject(new Error('hãy đóng app rồi mở lại')), 10000);
+        ch.port1.onmessage = e => { clearTimeout(timer); e.data.ok ? resolve() : reject(new Error(e.data.error)); };
+        reg.active.postMessage({ type: 'noti-start', words, shuffle: lockOrderMode === 'shuffle' }, [ch.port2]);
+      });
+      setNotiButton(true);
+      status.textContent = `✓ Đã bật thông báo (${words.length} từ). Khóa màn hình rồi mở rộng thông báo để bấm "Từ tiếp".`;
+    }
+
+    notiBtn.addEventListener('click', async () => {
+      notiBtn.disabled = true;
+      try { await toggleNotiVocab(); }
+      catch (e) { lockVocabStatus.textContent = 'Không bật được: ' + (e && e.message || 'lỗi không xác định'); }
+      notiBtn.disabled = false;
+    });
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.ready
+        .then(reg => reg.getNotifications({ tag: 'hanyu-noti' }))
+        .then(list => { if (list.length) setNotiButton(true); })
+        .catch(() => {});
+    }
+    // Bật thẻ phát nhạc thì tắt thông báo để không hiện hai nơi
+    lockVocabStartBtn.addEventListener('click', async () => {
+      if (!notiBtn.dataset.on) return;
+      const reg = await navigator.serviceWorker.ready;
+      (await reg.getNotifications({ tag: 'hanyu-noti' })).forEach(n => n.close());
+      setNotiButton(false);
+    });
+
     dictTypeWordsBtn.addEventListener('click', () => setDictType('words'));
     dictTypeSentencesBtn.addEventListener('click', () => setDictType('sentences'));
     dictTypeAllBtn.addEventListener('click', () => setDictType('all'));
