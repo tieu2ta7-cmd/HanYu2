@@ -10210,19 +10210,33 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
           await navigator.serviceWorker.ready;
           const worker = reg.active || reg.waiting || reg.installing;
           if (!worker) throw new Error('Không khởi động được dịch vụ nền.');
-          worker.postMessage({type:'SET_LOCK_VOCAB', lesson:currentDictLesson, words});
+          // Chờ Service Worker lưu xong dữ liệu trước khi phát thông báo đầu tiên,
+          // tránh lỗi bấm “Đổi từ” quá nhanh khi danh sách chưa kịp ghi vào IndexedDB.
+          await new Promise((resolve, reject) => {
+            const channel = new MessageChannel();
+            const timeout = setTimeout(() => reject(new Error('Dịch vụ nền phản hồi quá chậm. Hãy thử lại.')), 8000);
+            channel.port1.onmessage = (event) => {
+              clearTimeout(timeout);
+              if (event.data && event.data.ok) resolve();
+              else reject(new Error((event.data && event.data.error) || 'Không lưu được danh sách từ.'));
+            };
+            worker.postMessage({type:'SET_LOCK_VOCAB', lesson:currentDictLesson, words}, [channel.port2]);
+          });
           const first = words[Math.floor(Math.random() * words.length)];
-          await reg.showNotification('汉语 • Từ vựng màn hình khóa', {
-            body: `${first.zh}  •  ${first.py}\n${first.vi}`,
+          await reg.showNotification(first.zh, {
+            body: [first.py, first.vi].filter(Boolean).join('\n'),
+            lang: 'zh-CN',
+            dir: 'auto',
             tag: 'hanyu-lock-vocab',
             renotify: true,
-            icon: './icon-192.png',
-            badge: './icon-192.png',
+            icon: './icon.svg',
+            badge: './icon.svg',
             requireInteraction: true,
+            timestamp: Date.now(),
             actions: [{action:'next-word', title:'Đổi từ'}],
             data: {zh:first.zh}
           });
-          lockVocabStatus.textContent = `Đã bật: ${currentDictLesson} • ${words.length} từ. Khóa màn hình để xem thông báo; nhấn “Đổi từ” để chuyển từ.`;
+          lockVocabStatus.textContent = `Đã bật: ${currentDictLesson} • ${words.length} từ. Chữ Hán hiển thị ở tiêu đề; pinyin và nghĩa ở phần nội dung. Nhấn “Đổi từ” để lấy từ ngẫu nhiên khác.`;
         } catch (e) {
           lockVocabStatus.textContent = 'Không bật được: ' + (e && e.message ? e.message : 'lỗi không xác định');
         }
