@@ -3433,9 +3433,13 @@
           <button type="button" class="mode-btn" id="dictTypeAll">Tất cả</button>
         </div>
         <div id="lockVocabPanel" style="margin:10px 0;padding:12px;border:1px solid var(--border);border-radius:12px;background:#f8fafc">
-          <div style="font-weight:700;margin-bottom:6px">🔒 Từ vựng trên màn hình khóa (Thông báo)</div>
-          <div style="font-size:12px;color:var(--muted);margin-bottom:8px">Chọn một bài rồi bấm bật. Thông báo trên màn hình khóa hiện đầy đủ <b>chữ Hán cỡ to màu xanh lam sáng + Pinyin + nghĩa tiếng Việt</b> kèm nút <b>Đổi từ</b> đặt đầu tiên để bấm thẳng không cần mở khóa.</div>
-          <button type="button" id="lockVocabStart" style="width:100%;padding:10px;border:0;border-radius:9px;background:var(--primary);color:white;font-weight:700">Bật thông báo trên màn hình khóa</button>
+          <div style="font-weight:700;margin-bottom:6px">🔒 Từ vựng trên màn hình khóa (Thẻ phát nhạc)</div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:8px">Chọn một bài và chế độ phát rồi bấm bật. Trên màn hình khóa, thẻ phát nhạc hiện ảnh chữ Hán cỡ rất to màu xanh lam sáng; bấm ⏭ để <b>đổi từ</b>, ⏮ xem lại từ trước, không cần mở khóa.</div>
+          <div style="display:flex;gap:8px;margin-bottom:8px">
+            <button type="button" id="lockModeOrder" style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background:#38bdf8;color:#0f172a;font-weight:700;font-size:13px;cursor:pointer">📋 Theo danh sách</button>
+            <button type="button" id="lockModeShuffle" style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:600;font-size:13px;cursor:pointer">🔀 Ngẫu nhiên</button>
+          </div>
+          <button type="button" id="lockVocabStart" style="width:100%;padding:10px;border:0;border-radius:9px;background:var(--primary);color:white;font-weight:700;cursor:pointer">Bật hiển thị từ trên màn hình khóa</button>
           <div id="lockVocabControls" style="display:none;gap:8px;margin-top:8px">
             <button type="button" id="lockVocabPrev" style="flex:1;padding:9px 8px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:600;cursor:pointer">← Từ trước</button>
             <button type="button" id="lockVocabNext" style="flex:1.25;padding:9px 8px;border:0;border-radius:9px;background:#38bdf8;color:#0f172a;font-weight:700;cursor:pointer">🔄 Đổi từ</button>
@@ -10175,269 +10179,179 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
           refreshingForUpdate = true;
           try { window.location.reload(); } catch (e) {}
         });
-        navigator.serviceWorker.register('./sw.js?v=61', { updateViaCache: 'none' }).then((reg) => {
+        navigator.serviceWorker.register('./sw.js?v=63', { updateViaCache: 'none' }).then((reg) => {
           if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
         }).catch(() => {});
       });
     }
 
-    // --- Từ vựng trên màn hình khóa v61 (Thông báo ảnh ngang PNG qua URL + nút Đổi từ chạy nền) ---
-    const LOCK_TAG_CLIENT = 'hanyu-lock-vocab';
-    const LOCK_DB_NAME = 'hanyu-lock-vocab';
-    const LOCK_STORE_NAME = 'state';
-    const LOCK_IMG_CACHE = 'hanyu-lock-banner-v61';
-    const LOCK_IMG_PATH = '/lock-banner.png';
+    // --- Từ vựng trên màn hình khóa v63 (Thẻ phát nhạc Media Session + Theo danh sách / Ngẫu nhiên) ---
     const lockVocabStartBtn = document.getElementById('lockVocabStart');
     const lockVocabStatus = document.getElementById('lockVocabStatus');
     const lockVocabControls = document.getElementById('lockVocabControls');
     const lockVocabPrevBtn = document.getElementById('lockVocabPrev');
     const lockVocabNextBtn = document.getElementById('lockVocabNext');
     const lockVocabSpeakBtn = document.getElementById('lockVocabSpeak');
-    let lockNotifActive = false;
-    let lockCurrentWord = null;
-    let lockClientState = null;
+    const lockModeOrderBtn = document.getElementById('lockModeOrder');
+    const lockModeShuffleBtn = document.getElementById('lockModeShuffle');
+    let lockWords = [], lockHistory = [], lockPos = 0, lockSeqIdx = -1, lockAudio = null;
+    let currentLockLesson = '';
+    let lockOrderMode = 'order';
+    try {
+      const savedMode = localStorage.getItem('hanyu_lock_order_mode');
+      if (savedMode === 'shuffle' || savedMode === 'order') lockOrderMode = savedMode;
+    } catch (e) {}
 
-    function openLockDBClient() {
-      return new Promise((resolve, reject) => {
-        const req = indexedDB.open(LOCK_DB_NAME, 1);
-        req.onupgradeneeded = () => {
-          if (!req.result.objectStoreNames.contains(LOCK_STORE_NAME)) {
-            req.result.createObjectStore(LOCK_STORE_NAME);
-          }
-        };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-    }
-
-    async function saveLockStateClient(state) {
-      try {
-        const db = await openLockDBClient();
-        await new Promise((resolve, reject) => {
-          const tx = db.transaction(LOCK_STORE_NAME, 'readwrite');
-          if (state) tx.objectStore(LOCK_STORE_NAME).put(state, 'current');
-          else tx.objectStore(LOCK_STORE_NAME).delete('current');
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
-        });
-      } catch (e) {}
-    }
-
-    function wrapBannerText(ctx, text, maxWidth, maxLines) {
-      const words = String(text || '').trim().split(/\s+/).filter(Boolean);
-      if (!words.length) return [];
-      const lines = [];
-      let current = '';
-      for (const w of words) {
-        const test = current ? current + ' ' + w : w;
-        if (ctx.measureText(test).width <= maxWidth) {
-          current = test;
-        } else {
-          if (current) lines.push(current);
-          current = w;
-          if (lines.length >= maxLines - 1) break;
-        }
+    function updateLockModeButtons() {
+      const isOrder = lockOrderMode === 'order';
+      if (lockModeOrderBtn) {
+        lockModeOrderBtn.style.background = isOrder ? '#38bdf8' : '#ffffff';
+        lockModeOrderBtn.style.color = '#0f172a';
+        lockModeOrderBtn.style.fontWeight = isOrder ? '700' : '600';
+        lockModeOrderBtn.style.borderColor = isOrder ? '#0284c7' : 'var(--border)';
       }
-      if (current && lines.length < maxLines) lines.push(current);
-      return lines;
+      if (lockModeShuffleBtn) {
+        lockModeShuffleBtn.style.background = !isOrder ? '#38bdf8' : '#ffffff';
+        lockModeShuffleBtn.style.color = '#0f172a';
+        lockModeShuffleBtn.style.fontWeight = !isOrder ? '700' : '600';
+        lockModeShuffleBtn.style.borderColor = !isOrder ? '#0284c7' : 'var(--border)';
+      }
+    }
+    updateLockModeButtons();
+
+    function setLockOrderMode(mode) {
+      lockOrderMode = mode === 'shuffle' ? 'shuffle' : 'order';
+      try { localStorage.setItem('hanyu_lock_order_mode', lockOrderMode); } catch (e) {}
+      updateLockModeButtons();
+      if (lockAudio && lockWords.length) {
+        if (lockOrderMode === 'order' && lockHistory[lockPos]) {
+          const cur = lockHistory[lockPos];
+          const found = lockWords.findIndex(x => x.zh === cur.zh && x.vi === cur.vi);
+          if (found >= 0) lockSeqIdx = found;
+        }
+        showLockWord();
+      }
+    }
+    if (lockModeOrderBtn) lockModeOrderBtn.addEventListener('click', () => setLockOrderMode('order'));
+    if (lockModeShuffleBtn) lockModeShuffleBtn.addEventListener('click', () => setLockOrderMode('shuffle'));
+
+    // Tạo file WAV 10 giây gần như không nghe thấy (Chrome yêu cầu tối thiểu 5 giây)
+    function makeQuietWavUrl() {
+      const rate = 8000, n = rate * 10, v = new DataView(new ArrayBuffer(44 + n * 2));
+      const text = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+      text(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); text(8, 'WAVEfmt ');
+      v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+      v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+      v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+      text(36, 'data'); v.setUint32(40, n * 2, true);
+      for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, (i % 2) ? 2 : -2, true);
+      return URL.createObjectURL(new Blob([v], { type: 'audio/wav' }));
     }
 
-    function makeHanziBannerCanvas(word, lesson, pos, total) {
-      const W = 1024, H = 512;
+    // Vẽ chữ Hán cỡ rất to màu xanh lam sáng (#38bdf8) trên nền tối (#0f172a)
+    function makeHanziArtwork(zh) {
       const c = document.createElement('canvas');
-      c.width = W; c.height = H;
+      c.width = c.height = 512;
       const g = c.getContext('2d');
       g.fillStyle = '#0f172a';
-      g.fillRect(0, 0, W, H);
-      const w = (typeof word === 'string') ? { zh: word, py: '', vi: '' } : (word || {});
-      if (lesson) {
-        g.save();
-        g.fillStyle = '#94a3b8';
-        g.font = '600 24px system-ui, -apple-system, sans-serif';
-        g.textAlign = 'right';
-        g.textBaseline = 'top';
-        const label = total ? `${lesson} · ${pos + 1}/${total}` : String(lesson);
-        g.fillText(label, W - 28, 18);
-        g.restore();
-      }
-      const chars = Array.from(String(w.zh || ''));
+      g.fillRect(0, 0, 512, 512);
+      const chars = Array.from(String(zh || ''));
+      const per = chars.length <= 3 ? chars.length : Math.ceil(chars.length / 2);
+      const lines = [];
+      for (let i = 0; i < chars.length; i += per) lines.push(chars.slice(i, i + per).join(''));
       let size;
-      if (chars.length <= 1) size = 320;
-      else if (chars.length === 2) size = 290;
-      else if (chars.length === 3) size = 240;
-      else if (chars.length === 4) size = 200;
-      else size = Math.max(115, Math.floor(940 / chars.length));
-      g.save();
+      if (lines.length === 1) {
+        size = per === 1 ? 380 : per === 2 ? 240 : 166;
+      } else {
+        size = Math.min(195, Math.floor(496 / per));
+      }
       g.fillStyle = '#38bdf8';
-      g.shadowColor = 'rgba(56, 189, 248, 0.4)';
-      g.shadowBlur = 18;
+      g.shadowColor = 'rgba(56, 189, 248, 0.35)';
+      g.shadowBlur = 12;
       g.textAlign = 'center';
       g.textBaseline = 'middle';
       g.font = `700 ${size}px "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif`;
-      g.fillText(chars.join(''), W / 2, 198, W - 44);
-      g.restore();
-      g.fillStyle = 'rgba(56, 189, 248, 0.3)';
-      g.fillRect(80, 344, W - 160, 2);
-      if (w.py) {
-        g.fillStyle = '#e0f2fe';
-        g.font = '700 42px system-ui, -apple-system, sans-serif';
-        g.textAlign = 'center';
-        g.textBaseline = 'middle';
-        g.fillText(String(w.py), W / 2, 386, W - 56);
-      }
-      if (w.vi) {
-        g.fillStyle = '#ffffff';
-        g.font = '600 34px system-ui, -apple-system, sans-serif';
-        g.textAlign = 'center';
-        g.textBaseline = 'middle';
-        const lines = wrapBannerText(g, w.vi, W - 64, 2);
-        const baseY = w.py ? 442 : 418;
-        if (lines.length === 1) {
-          g.fillText(lines[0], W / 2, baseY, W - 64);
-        } else {
-          g.fillText(lines[0], W / 2, baseY - 14, W - 64);
-          g.fillText(lines[1], W / 2, baseY + 26, W - 64);
-        }
-      }
-      return c;
+      lines.forEach((t, i) => g.fillText(t, 256, 256 + (i - (lines.length - 1) / 2) * size * 1.04, 496));
+      return c.toDataURL('image/png');
     }
 
-    async function cacheBannerAndGetUrl(reg, word, lesson, pos, total) {
-      if (!('caches' in window)) return null;
-      try {
-        const canvas = makeHanziBannerCanvas(word, lesson, pos, total);
-        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-        if (!blob) return null;
-        const baseHref = new URL(`.${LOCK_IMG_PATH}`, reg.scope).href;
-        const url = `${baseHref}?t=${Date.now()}`;
-        const cache = await caches.open(LOCK_IMG_CACHE);
-        const resp = new Response(blob, {
-          status: 200,
-          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' }
-        });
-        await cache.put(baseHref, resp.clone());
-        await cache.put(url, resp);
-        return url;
-      } catch (e) {
-        return null;
-      }
-    }
-
-    function setLockVocabUI(active, word, lesson) {
-      lockNotifActive = !!active;
-      lockCurrentWord = active && word ? word : null;
-      if (lockVocabStartBtn) {
-        lockVocabStartBtn.textContent = active ? 'Tắt thông báo trên màn hình khóa' : 'Bật thông báo trên màn hình khóa';
-      }
-      if (lockVocabControls) {
-        lockVocabControls.style.display = active ? 'flex' : 'none';
-      }
-      if (lockVocabStatus) {
-        if (active && word) {
-          lockVocabStatus.textContent = `✓ Đang bật v61 (${lesson || ''}): ${word.zh}${word.py ? ' · ' + word.py : ''} · ${word.vi}`;
-        } else if (!active) {
-          lockVocabStatus.textContent = 'Đã tắt';
-        }
-      }
-    }
-
-    async function getLockSwReg() {
-      if (!('serviceWorker' in navigator)) return null;
-      const reg = await navigator.serviceWorker.register('./sw.js?v=61', { updateViaCache: 'none' });
-      try { await reg.update(); } catch (e) {}
-      await navigator.serviceWorker.ready;
-      return reg;
-    }
-
-    async function showLockNotificationDirect(reg, state, isInitial) {
-      const w = state.history[state.pos];
+    function showLockWord() {
+      const w = lockHistory[lockPos];
       if (!w) return;
-      await saveLockStateClient(state);
-      const imageUrl = await cacheBannerAndGetUrl(reg, w, state.lesson, state.pos, state.history.length);
-      const bodyLines = [];
-      if (w.py) bodyLines.push(w.py);
-      if (w.vi) bodyLines.push(w.vi);
-      if (state.lesson) bodyLines.push(state.lesson);
-      const options = {
-        body: bodyLines.join('\n'),
-        icon: new URL('./icon-192.png', reg.scope).href,
-        badge: new URL('./icon-192.png', reg.scope).href,
-        tag: LOCK_TAG_CLIENT,
-        renotify: !!isInitial,
-        silent: !isInitial,
-        requireInteraction: true,
-        data: { active: true, version: 'v61' },
-        actions: [
-          { action: 'next', title: 'Đổi từ' },
-          { action: 'prev', title: 'Từ trước' },
-          { action: 'stop', title: 'Tắt' }
-        ]
-      };
-      if (imageUrl) options.image = imageUrl;
-      await reg.showNotification(w.zh, options);
-      setLockVocabUI(true, w, state.lesson);
-    }
-
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.addEventListener('message', event => {
-        const d = event.data || {};
-        if (d.type === 'lock-vocab-state') {
-          setLockVocabUI(d.active, d.word, d.lesson);
-        }
+      const modeText = lockOrderMode === 'order'
+        ? `${lockSeqIdx + 1}/${lockWords.length} · Theo danh sách`
+        : 'Ngẫu nhiên';
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: w.zh,
+        artist: [w.py, w.vi].filter(Boolean).join(' · '),
+        album: `${currentLockLesson} · ${modeText} · Bấm ⏭ để đổi từ`,
+        artwork: [{ src: makeHanziArtwork(w.zh), sizes: '512x512', type: 'image/png' }]
       });
-    }
-
-    async function stepLockClient(dir) {
-      if (!lockClientState || !lockClientState.words || !lockClientState.words.length) return;
-      const st = lockClientState;
-      if (dir === 'prev') {
-        if (st.pos > 0) st.pos -= 1;
-      } else {
-        if (st.pos < st.history.length - 1) {
-          st.pos += 1;
-        } else {
-          const last = st.history[st.pos];
-          const pool = st.words.length > 1
-            ? st.words.filter(x => !(last && x.zh === last.zh && x.vi === last.vi))
-            : st.words;
-          st.history.push(pool[Math.floor(Math.random() * pool.length)]);
-          if (st.history.length > 50) st.history.shift();
-          st.pos = st.history.length - 1;
-        }
+      if (lockVocabStatus) {
+        lockVocabStatus.textContent = `✓ Đang bật v63 (${modeText}): ${w.zh}${w.py ? ' · ' + w.py : ''} · ${w.vi}`;
       }
-      const reg = await getLockSwReg();
-      await showLockNotificationDirect(reg, st, false);
     }
 
-    async function stopLockVocab() {
-      lockClientState = null;
-      await saveLockStateClient(null);
-      try {
-        const reg = await navigator.serviceWorker.getRegistration();
-        if (reg) {
-          const list = await reg.getNotifications({ tag: LOCK_TAG_CLIENT });
-          list.forEach(n => n.close());
-          if (reg.active) reg.active.postMessage({ type: 'lock-vocab-stop' });
-        }
-      } catch (e) {}
-      setLockVocabUI(false, null, '');
+    function nextLockWord() {
+      if (!lockWords.length) return;
+      if (lockOrderMode === 'order') {
+        lockSeqIdx = (lockSeqIdx + 1) % lockWords.length;
+        const nextW = lockWords[lockSeqIdx];
+        lockHistory = [nextW];
+        lockPos = 0;
+        showLockWord();
+        return;
+      }
+      if (lockPos < lockHistory.length - 1) { lockPos++; showLockWord(); return; }
+      const last = lockHistory[lockPos];
+      const pool = lockWords.length > 1 ? lockWords.filter(x => x !== last) : lockWords;
+      lockHistory.push(pool[Math.floor(Math.random() * pool.length)]);
+      if (lockHistory.length > 50) lockHistory.shift();
+      lockPos = lockHistory.length - 1;
+      showLockWord();
     }
 
-    if (lockVocabPrevBtn) lockVocabPrevBtn.addEventListener('click', () => {
-      if (lockNotifActive) stepLockClient('prev').catch(() => {});
-    });
-    if (lockVocabNextBtn) lockVocabNextBtn.addEventListener('click', () => {
-      if (lockNotifActive) stepLockClient('next').catch(() => {});
-    });
+    function prevLockWord() {
+      if (!lockWords.length) return;
+      if (lockOrderMode === 'order') {
+        lockSeqIdx = (lockSeqIdx - 1 + lockWords.length) % lockWords.length;
+        const prevW = lockWords[lockSeqIdx];
+        lockHistory = [prevW];
+        lockPos = 0;
+        showLockWord();
+        return;
+      }
+      if (lockPos > 0) { lockPos--; showLockWord(); }
+    }
+
+    function stopLockVocab() {
+      if (!lockAudio) return;
+      lockAudio.pause();
+      URL.revokeObjectURL(lockAudio.src);
+      lockAudio.removeAttribute('src');
+      lockAudio.load();
+      lockAudio = null;
+      ['play', 'pause', 'stop', 'nexttrack', 'previoustrack'].forEach(a => {
+        try { navigator.mediaSession.setActionHandler(a, null); } catch (e) {}
+      });
+      navigator.mediaSession.metadata = null;
+      navigator.mediaSession.playbackState = 'none';
+      if (lockVocabStartBtn) lockVocabStartBtn.textContent = 'Bật hiển thị từ trên màn hình khóa';
+      if (lockVocabControls) lockVocabControls.style.display = 'none';
+      if (lockVocabStatus) lockVocabStatus.textContent = 'Đã tắt';
+    }
+
+    if (lockVocabPrevBtn) lockVocabPrevBtn.addEventListener('click', () => { if (lockAudio) prevLockWord(); });
+    if (lockVocabNextBtn) lockVocabNextBtn.addEventListener('click', () => { if (lockAudio) nextLockWord(); });
     if (lockVocabSpeakBtn) lockVocabSpeakBtn.addEventListener('click', () => {
-      if (lockNotifActive && lockCurrentWord && typeof speakChinese === 'function') speakChinese(lockCurrentWord.zh);
+      if (lockAudio && lockHistory[lockPos] && typeof speakChinese === 'function') speakChinese(lockHistory[lockPos].zh);
     });
 
     if (lockVocabStartBtn) {
       lockVocabStartBtn.addEventListener('click', async () => {
-        if (lockNotifActive) { await stopLockVocab(); return; }
-        if (!('Notification' in window) || !('serviceWorker' in navigator)) {
-          lockVocabStatus.textContent = 'Trình duyệt này chưa hỗ trợ thông báo trên màn hình khóa.';
+        if (lockAudio) { stopLockVocab(); return; }
+        if (!('mediaSession' in navigator) || !('MediaMetadata' in window)) {
+          lockVocabStatus.textContent = 'Trình duyệt này chưa hỗ trợ điều khiển trên màn hình khóa.';
           return;
         }
         if (currentDictLesson === 'ALL') {
@@ -10445,27 +10359,44 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
           return;
         }
         const selected = (DATA[currentDictLesson] && DATA[currentDictLesson].words) || [];
-        const words = selected.filter(x => x && x.zh && x.vi).map(x => ({ zh: String(x.zh), py: String(x.py || ''), vi: String(x.vi) }));
-        if (!words.length) {
+        lockWords = selected.filter(x => x && x.zh && x.vi).map(x => ({ zh: String(x.zh), py: String(x.py || ''), vi: String(x.vi) }));
+        if (!lockWords.length) {
           lockVocabStatus.textContent = 'Bài này chưa có dữ liệu từ vựng.';
           return;
         }
+        currentLockLesson = currentDictLesson;
+        lockHistory = [];
+        lockPos = 0;
+        lockSeqIdx = -1;
         try {
-          const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
-          if (perm !== 'granted') {
-            lockVocabStatus.textContent = 'Bạn cần cho phép Thông báo cho trang web trong cài đặt trình duyệt.';
-            return;
+          // Đóng thông báo cũ (nếu còn) khi quay lại thẻ phát nhạc
+          if ('serviceWorker' in navigator) {
+            const reg = await navigator.serviceWorker.getRegistration();
+            if (reg) {
+              const old = await reg.getNotifications({ tag: 'hanyu-lock-vocab' });
+              old.forEach(n => n.close());
+            }
           }
-          const reg = await getLockSwReg();
-          const initialWord = words[Math.floor(Math.random() * words.length)];
-          lockClientState = {
-            lesson: currentDictLesson,
-            words,
-            history: [initialWord],
-            pos: 0
+        } catch (e) {}
+        try {
+          lockAudio = new Audio(makeQuietWavUrl());
+          lockAudio.loop = true;
+          await lockAudio.play();
+          const ms = navigator.mediaSession;
+          const handlers = {
+            play: () => { lockAudio.play(); ms.playbackState = 'playing'; },
+            pause: () => { lockAudio.pause(); ms.playbackState = 'paused'; },
+            stop: stopLockVocab,
+            nexttrack: nextLockWord,
+            previoustrack: prevLockWord
           };
-          await showLockNotificationDirect(reg, lockClientState, true);
+          Object.entries(handlers).forEach(([a, f]) => { try { ms.setActionHandler(a, f); } catch (e) {} });
+          ms.playbackState = 'playing';
+          nextLockWord();
+          lockVocabStartBtn.textContent = 'Tắt hiển thị trên màn hình khóa';
+          if (lockVocabControls) lockVocabControls.style.display = 'flex';
         } catch (e) {
+          stopLockVocab();
           lockVocabStatus.textContent = 'Không bật được: ' + (e && e.message ? e.message : 'lỗi không xác định');
         }
       });
