@@ -3446,7 +3446,7 @@
           </div>
           <div style="display:flex;gap:8px;margin-bottom:8px">
             <button type="button" id="lockFontPrint" style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:600;font-size:13px;cursor:pointer">Chữ in thường</button>
-            <button type="button" id="lockFontPretty" style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:600;font-size:13px;cursor:pointer">✍️ Nét đẹp</button>
+            <button type="button" id="lockFontPretty" style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:600;font-size:13px;cursor:pointer">✍️ Nét khải thư</button>
           </div>
           <button type="button" id="lockVocabStart" style="width:100%;padding:10px;border:0;border-radius:9px;background:var(--primary);color:white;font-weight:700;cursor:pointer">Bật hiển thị từ trên màn hình khóa</button>
           <button type="button" id="notiVocabStart" style="width:100%;margin-top:8px;padding:10px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:700;cursor:pointer">🔕 Bật bằng thông báo (không phát nhạc)</button>
@@ -10196,7 +10196,7 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
           refreshingForUpdate = true;
           try { window.location.reload(); } catch (e) {}
         });
-        navigator.serviceWorker.register('./sw.js?v=75', { updateViaCache: 'none' }).then((reg) => {
+        navigator.serviceWorker.register('./sw.js?v=84', { updateViaCache: 'none' }).then((reg) => {
           if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
         }).catch(() => {});
       });
@@ -10241,7 +10241,7 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
         lockVocabStrokeMeta.textContent = [word.py, word.vi].filter(Boolean).join(' · ');
       }
       const img = document.createElement('img');
-      img.src = makeHanziArtwork(word.zh);
+      img.src = makeHanziArtwork(word.zh, word.py);
       img.alt = word.zh;
       img.style.cssText = 'width:180px;height:180px;border-radius:10px;display:block;margin:0 auto;';
       lockVocabStrokeGrid.appendChild(img);
@@ -10370,10 +10370,11 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
     if (lockFontPrintBtn) lockFontPrintBtn.addEventListener('click', () => setLockFontStyle('print'));
     if (lockFontPrettyBtn) lockFontPrettyBtn.addEventListener('click', () => setLockFontStyle('pretty'));
 
-    function makeHanziArtwork(zh) {
+    function makeHanziArtwork(zh, pinyin) {
       const text = String(zh || '');
       const pretty = lockFontStyle === 'pretty' && hasPrettyGlyphs(text);
-      const key = (pretty ? 'pretty:' : 'print:') + text;
+      const py = String(pinyin || '').trim();
+      const key = (pretty ? 'pretty:' : 'print:') + text + '|' + py;
       if (lockArtworkCache.has(key)) return lockArtworkCache.get(key);
       const c = document.createElement('canvas');
       c.width = c.height = 512;
@@ -10394,6 +10395,10 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       g.textAlign = 'center';
       g.textBaseline = 'middle';
       g.font = `400 ${size}px "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif`;
+      // Có pinyin thì thu chữ Hán một chút và hạ xuống để chừa chỗ bên trên
+      const scale = py ? 0.95 : 1;
+      g.save();
+      if (py) { g.translate(256, 276); g.scale(scale, scale); g.translate(-256, -256); }
       lines.forEach((t, i) => {
         const y = 256 + (i - (lines.length - 1) / 2) * size * 1.06;
         if (!pretty) { g.fillText(t, 256, y, 472); return; }
@@ -10411,6 +10416,13 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
           g.restore();
         });
       });
+      g.restore();
+      if (py) {
+        const top = 276 - lines.length * size * 1.06 * scale / 2;
+        g.fillStyle = '#d4a373';
+        g.font = '500 33px sans-serif';
+        g.fillText(py, 256, Math.max(top - 12, 42), 480);
+      }
       const dataUrl = c.toDataURL('image/png');
       if (lockArtworkCache.size > 150) {
         const firstKey = lockArtworkCache.keys().next().value;
@@ -10460,7 +10472,7 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       const progress = `${(lockOrderMode === 'order' ? lockSeqIdx : lockPos) + 1}/${lockWords.length}`;
       try {
         let artSrc = '';
-        try { artSrc = makeHanziArtwork(w.zh); } catch (e) {}
+        try { artSrc = makeHanziArtwork(w.zh, w.py); } catch (e) {}
         const meta = {
           title: w.zh,
           artist: [progress, w.py, w.vi].filter(Boolean).join(' · '),
@@ -10472,7 +10484,7 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       } catch (e) {}
       if (lockVocabStatus) {
         lockVocabStatus.textContent = `✓ Đang bật offline v70 (${modeText}): ${w.zh}${w.py ? ' · ' + w.py : ''} · ${w.vi}`;
-        if (lockFontStyle === 'pretty' && !hasPrettyGlyphs(w.zh)) lockVocabStatus.textContent += ' (chưa tải được nét đẹp, tạm dùng chữ in)';
+        if (lockFontStyle === 'pretty' && !hasPrettyGlyphs(w.zh)) lockVocabStatus.textContent += ' (chưa tải được nét khải thư, tạm dùng chữ in)';
       }
       if (document.visibilityState === 'visible') {
         playLockStrokeAnimation(w);
@@ -10655,7 +10667,7 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       lockWords = words;
       await preloadLockGlyphs();
       for (const w of words) {
-        w.icon = makeHanziArtwork(w.zh);
+        w.icon = makeHanziArtwork(w.zh, w.py);
         w.image = await makeWideArtwork(w.icon);
       }
       const reg = await navigator.serviceWorker.ready;
