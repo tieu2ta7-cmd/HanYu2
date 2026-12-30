@@ -3445,6 +3445,10 @@
             <button type="button" id="lockModeShuffle" style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:600;font-size:13px;cursor:pointer">🔀 Ngẫu nhiên</button>
           </div>
           <div style="display:flex;gap:8px;margin-bottom:8px">
+            <button type="button" id="lockFitSafe" style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:600;font-size:13px;cursor:pointer">📱 Vừa mọi máy</button>
+            <button type="button" id="lockFitBig" style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:600;font-size:13px;cursor:pointer">🔍 Chữ to</button>
+          </div>
+          <div style="display:flex;gap:8px;margin-bottom:8px">
             <button type="button" id="lockFontPrint" style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:600;font-size:13px;cursor:pointer">Chữ in thường</button>
             <button type="button" id="lockFontPretty" style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background:#ffffff;color:#0f172a;font-weight:600;font-size:13px;cursor:pointer">✍️ Nét khải thư</button>
           </div>
@@ -3475,6 +3479,7 @@
             <button type="button" class="btn-add-open" id="openAddBtn" disabled>Bổ sung</button>
             <button type="button" class="btn-edit-open" id="openEditBtn" disabled>Chỉnh sửa</button>
             <button type="button" class="btn-excel-open" id="openExcelImportBtn">📥 Nhập Excel</button>
+            <button type="button" class="btn-excel-open" id="exportExcelBtn">📤 Xuất Excel</button>
           </div>
         </div>
       </div>
@@ -3746,6 +3751,10 @@
             <option value="free">Viết tự do (ô chữ Mễ)</option>
           </select>
         </div>
+      <div class="settings-group">
+        <label class="settings-label" for="appNameInput">🏷️ Tên app (để trống = 汉语). Muốn đổi tên ngoài màn hình chính thì cài lại app</label>
+        <input type="text" id="appNameInput" class="settings-select" maxlength="16" placeholder="汉语" autocomplete="off" />
+      </div>
         <div class="settings-group">
           <span class="settings-label">📲 Cài đặt ứng dụng</span>
           <button type="button" class="btn-install-app" id="installAppBtn">📲 Cài đặt app về máy</button>
@@ -4204,6 +4213,33 @@
     const badgeHSK2 = document.getElementById('badgeHSK2');
     const badgeHSK3 = document.getElementById('badgeHSK3');
     const appTitleEl = document.getElementById('appTitle');
+    function getAppName() {
+      try { return (localStorage.getItem('hanyu_app_name') || '').trim() || '汉语'; } catch (e) { return '汉语'; }
+    }
+    function applyAppName(name) {
+      appTitleEl.textContent = name;
+      document.title = name;
+      document.querySelectorAll('meta[name="apple-mobile-web-app-title"], meta[name="application-name"]')
+        .forEach(m => { m.content = name; });
+    }
+    // Ghi tên để service worker đưa vào manifest (tên dưới biểu tượng khi cài app)
+    async function shareAppName() {
+      try {
+        const cache = await caches.open('hanyu-config');
+        const name = getAppName();
+        await cache.put('./app-name', new Response(name === '汉语' ? '' : name));
+      } catch (e) {}
+    }
+    applyAppName(getAppName());
+    shareAppName();
+    const appNameInput = document.getElementById('appNameInput');
+    appNameInput.value = getAppName() === '汉语' ? '' : getAppName();
+    appNameInput.addEventListener('input', () => {
+      const name = appNameInput.value.trim();
+      try { localStorage.setItem('hanyu_app_name', name); } catch (e) {}
+      applyAppName(name || '汉语');
+      shareAppName();
+    });
 
     const lessonBar = document.getElementById('lessonBar');
     const chatBox = document.getElementById('chatBox');
@@ -4543,7 +4579,7 @@
         renderReviewLessonBar();
         renderReviewList();
       } else if (isDict) {
-        if (currentDictLesson !== 'ALL' && !DATA[currentDictLesson]) {
+        if (currentDictLesson !== 'ALL' && !DATA[currentDictLesson] && !findReviewSet(currentDictLesson)) {
           currentDictLesson = currentLesson || 'ALL';
         }
         renderDictLessonBar();
@@ -8188,6 +8224,291 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       playGoogleFallback(q, tl);
     }
 
+    // === BÀI ÔN TẬP TỰ TẠO (tối đa 3 bài, mỗi bài tối đa 20 từ) ===
+    const REVIEW_SET_KEY = 'hanyu_review_sets';
+    const MAX_REVIEW_SETS = 3;
+    const MAX_REVIEW_WORDS = 20;
+    let reviewSets = [];
+    try {
+      const saved = JSON.parse(localStorage.getItem(REVIEW_SET_KEY) || '[]');
+      if (Array.isArray(saved)) reviewSets = saved.filter(x => x && x.id && x.name && Array.isArray(x.words));
+    } catch (e) {}
+    reviewSets.forEach(x => {
+      if (!x.level) x.level = (String((x.words[0] || {}).src || '').match(/^HSK[123]/) || [currentLevel])[0];
+    });
+
+    function levelSets() {
+      return reviewSets.filter(x => x.level === currentLevel);
+    }
+
+    function findReviewSet(key) {
+      return levelSets().find(x => '★:' + x.id === key) || null;
+    }
+
+    const reviewWordKey = w => `${String(w.zh || '').trim()}|${String(w.py || '').toLowerCase().replace(/\s+/g, '')}`;
+
+    // Phần "HSKx · Ôn tập N" do app đặt, người dùng không xóa được (chỉ ghi chú thêm phía sau)
+    function nextReviewName(level = currentLevel) {
+      const used = reviewSets.filter(x => x.level === level).map(x => x.name.split(':')[0]);
+      let n = 1;
+      while (used.includes(`${level} · Ôn tập ${n}`)) n++;
+      return `${level} · Ôn tập ${n}`;
+    }
+    // Đổi tên các bài tạo trước đây sang dạng có tên học phần
+    reviewSets.forEach(x => {
+      if (new RegExp(`^${x.level} · Ôn tập \\d+`).test(x.name)) return;
+      const base = nextReviewName(x.level);
+      x.name = /^Ôn tập \d+$/.test(x.name) ? base : `${base}: ${x.name}`;
+    });
+
+    // Đã đủ 3 bài của học phần và bài nào cũng đầy
+    function reviewLevelFull() {
+      const sets = levelSets();
+      return sets.length >= MAX_REVIEW_SETS && sets.every(x => x.words.length >= MAX_REVIEW_WORDS);
+    }
+
+    function alertReviewFull() {
+      alert(`Số lượng từ ôn tập của học phần ${currentLevel} đã đủ ${MAX_REVIEW_SETS} bài và ${MAX_REVIEW_SETS * MAX_REVIEW_WORDS} từ. Hãy kiểm tra lại các từ bạn đã ôn trước đó để tạo bài ôn tập mới.`);
+    }
+
+    function showReviewToast(message) {
+      const old = document.getElementById('reviewToast');
+      if (old) old.remove();
+      const el = makeEl('div', 'position:fixed;left:16px;right:16px;bottom:24px;z-index:9999;padding:10px 14px;border-radius:10px;background:#0f172a;color:#fff;text-align:center;font-size:14px', message);
+      el.id = 'reviewToast';
+      el.setAttribute('role', 'status');
+      document.body.appendChild(el);
+      setTimeout(() => el.remove(), 2200);
+    }
+
+    // Nút "Ôn tập" trên từng từ
+    function addWordToReview(item, lesson, button) {
+      const word = { zh: String(item.zh || ''), py: String(item.py || ''), vi: String(item.vi || ''), src: `${currentLevel} · ${lesson}` };
+      const key = reviewWordKey(word);
+      const holder = levelSets().find(x => x.words.some(w => reviewWordKey(w) === key));
+      if (holder) { showReviewToast(`Từ này đã có trong "${holder.name}"`); return; }
+      if (reviewLevelFull()) { alertReviewFull(); return; }
+
+      const put = set => {
+        const done = { ...set, words: [...set.words, word] };
+        const exists = reviewSets.some(x => x.id === set.id);
+        if (!saveReviewSets(exists ? reviewSets.map(x => x.id === set.id ? done : x) : [...reviewSets, done])) return;
+        button.textContent = '✓ Đã thêm';
+        renderDictLessonBar();
+        showReviewToast(`Đã thêm "${word.zh}" vào ${done.name} (${done.words.length}/${MAX_REVIEW_WORDS})`);
+      };
+      const newSet = () => ({ id: String(Date.now()), level: currentLevel, name: nextReviewName(), words: [] });
+      const sets = levelSets();
+      if (!sets.length) { put(newSet()); return; }
+
+      openSheet((box, close) => {
+        const body = makeEl('div', 'display:flex;flex-direction:column;gap:8px;padding:14px');
+        body.appendChild(makeEl('div', 'font-weight:700;font-size:16px', `Thêm "${word.zh}" vào đâu?`));
+        const add = (label, css, disabled, onClick) => {
+          const b = makeEl('button', css, label);
+          b.type = 'button';
+          b.disabled = disabled;
+          if (disabled) b.style.opacity = '0.5';
+          b.addEventListener('click', () => { close(); onClick(); });
+          body.appendChild(b);
+        };
+        sets.forEach(set => {
+          const full = set.words.length >= MAX_REVIEW_WORDS;
+          add(`⭐ ${set.name} (${set.words.length}/${MAX_REVIEW_WORDS})${full ? ' · đã đầy' : ''}`, RS_BTN, full, () => put(set));
+        });
+        if (sets.length < MAX_REVIEW_SETS) add(`➕ Tạo bài mới: ${nextReviewName()}`, RS_MAIN, false, () => put(newSet()));
+        add('Hủy', RS_BTN, false, () => {});
+        box.appendChild(body);
+      });
+    }
+
+    function getDictWords(key) {
+      const set = findReviewSet(key);
+      if (set) return set.words;
+      return (key !== 'ALL' && DATA[key] && DATA[key].words) || [];
+    }
+
+    function saveReviewSets(next) {
+      try {
+        localStorage.setItem(REVIEW_SET_KEY, JSON.stringify(next));
+      } catch (e) {
+        alert('Không lưu được bài ôn tập (bộ nhớ trình duyệt đã đầy hoặc bị chặn).');
+        return false;
+      }
+      reviewSets = next;
+      return true;
+    }
+
+    function selectDictLesson(key) {
+      currentDictLesson = key;
+      renderDictLessonBar();
+      renderDictList();
+    }
+
+    function makeEl(tag, css, text) {
+      const el = document.createElement(tag);
+      if (css) el.style.cssText = css;
+      if (text !== undefined) el.textContent = text;
+      return el;
+    }
+
+    const RS_BTN = 'padding:11px;border:1px solid #cbd5e1;border-radius:9px;background:#fff;color:#0f172a;font-weight:600;';
+    const RS_MAIN = 'padding:11px;border:0;border-radius:9px;background:#0f766e;color:#fff;font-weight:700;';
+    const RS_FIELD = 'width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:9px;background:#fff;color:#0f172a;font-size:15px;';
+
+    function openSheet(build) {
+      const dlg = makeEl('dialog', 'width:min(94vw,520px);max-height:88vh;margin:auto;padding:0;border:0;border-radius:14px;background:#fff;color:#0f172a');
+      const box = makeEl('div', 'display:flex;flex-direction:column;max-height:88vh');
+      dlg.appendChild(box);
+      const close = () => { dlg.close(); dlg.remove(); };
+      dlg.addEventListener('cancel', () => dlg.remove());
+      build(box, close);
+      document.body.appendChild(dlg);
+      dlg.showModal();
+    }
+
+    function askReviewName() {
+      if (reviewLevelFull()) { alertReviewFull(); return; }
+      if (levelSets().length >= MAX_REVIEW_SETS) {
+        alert(`Học phần ${currentLevel} chỉ tạo được tối đa ${MAX_REVIEW_SETS} bài ôn tập. Hãy thêm từ vào bài còn chỗ hoặc xóa một bài cũ.`);
+        return;
+      }
+      openSheet((box, close) => {
+        const body = makeEl('div', 'padding:14px');
+        const base = nextReviewName();
+        body.appendChild(makeEl('div', 'font-weight:700;font-size:16px;margin-bottom:6px', base));
+        body.appendChild(makeEl('div', 'font-size:13px;color:#64748b;margin-bottom:8px', 'Ghi chú thêm sau tên (không bắt buộc)'));
+        const input = makeEl('input', RS_FIELD);
+        input.maxLength = 20;
+        input.placeholder = 'Ví dụ: từ khó nhớ';
+        const row = makeEl('div', 'display:flex;gap:8px;margin-top:12px');
+        const cancel = makeEl('button', RS_BTN + 'flex:1', 'Hủy');
+        const ok = makeEl('button', RS_MAIN + 'flex:2', 'Chọn từ →');
+        cancel.type = ok.type = 'button';
+        cancel.addEventListener('click', close);
+        ok.addEventListener('click', () => {
+          const extra = input.value.trim();
+          const name = extra ? `${base}: ${extra}` : base;
+          close();
+          pickReviewWords({ id: String(Date.now()), level: currentLevel, name, words: [] });
+        });
+        row.append(cancel, ok);
+        body.append(input, row);
+        box.appendChild(body);
+      });
+    }
+
+    // Chọn từ theo từng bài; dấu chọn được giữ khi chuyển bài hoặc cấp độ
+    function pickReviewWords(set) {
+      const keyOf = reviewWordKey;
+      const picked = new Map(set.words.map(w => [keyOf(w), w]));
+      openSheet((box, close) => {
+        const head = makeEl('div', 'padding:12px 14px;border-bottom:1px solid #e2e8f0');
+        head.appendChild(makeEl('div', 'font-weight:700;font-size:16px', set.name));
+        const count = makeEl('div', 'font-size:13px;color:#64748b;margin:2px 0 8px');
+        const selects = makeEl('div', 'display:flex;gap:8px');
+        const levelSel = makeEl('select', RS_FIELD);
+        const lessonSel = makeEl('select', RS_FIELD);
+        Object.keys(ALL_DATA).forEach(level => levelSel.add(new Option(level, level)));
+        levelSel.value = set.level;
+        levelSel.style.display = 'none';
+        selects.append(levelSel, lessonSel);
+        head.append(count, selects);
+
+        const list = makeEl('div', 'overflow-y:auto;flex:1;min-height:0');
+        const foot = makeEl('div', 'display:flex;gap:8px;padding:12px 14px;border-top:1px solid #e2e8f0');
+        const cancel = makeEl('button', RS_BTN + 'flex:1', 'Hủy');
+        const ok = makeEl('button', RS_MAIN + 'flex:2');
+        cancel.type = ok.type = 'button';
+        foot.append(cancel, ok);
+
+        let checks = [];
+        const update = () => {
+          const full = picked.size >= MAX_REVIEW_WORDS;
+          count.textContent = `Đã chọn ${picked.size}/${MAX_REVIEW_WORDS} từ` + (full ? ' (đã đủ)' : '');
+          checks.forEach(c => { c.disabled = full && !c.checked; });
+          ok.textContent = `Lưu bài (${picked.size} từ)`;
+          ok.disabled = !picked.size;
+          ok.style.opacity = picked.size ? '1' : '0.5';
+        };
+        const showLesson = () => {
+          list.textContent = '';
+          const lesson = lessonSel.value;
+          const words = (ALL_DATA[levelSel.value][lesson] || {}).words || [];
+          // Ẩn từ đã nằm trong bài ôn khác của học phần này
+          const taken = new Set(reviewSets.filter(x => x.level === set.level && x.id !== set.id)
+            .flatMap(x => x.words.map(keyOf)));
+          const valid = words.filter(w => w && w.zh);
+          const free = valid.filter(w => !taken.has(keyOf(w)));
+          if (free.length < valid.length) {
+            list.appendChild(makeEl('div', 'padding:8px 14px;font-size:12px;color:#64748b',
+              free.length ? `Đã ẩn ${valid.length - free.length} từ có trong bài ôn khác.` : 'Tất cả từ của bài này đã có trong bài ôn khác.'));
+          }
+          checks = free.map(w => {
+            const row = makeEl('label', 'display:flex;gap:10px;align-items:center;padding:8px 14px;border-bottom:1px solid #f1f5f9');
+            const check = makeEl('input', 'width:20px;height:20px;flex:none');
+            check.type = 'checkbox';
+            check.checked = picked.has(keyOf(w));
+            check.addEventListener('change', () => {
+              if (!check.checked) picked.delete(keyOf(w));
+              else if (picked.size < MAX_REVIEW_WORDS) picked.set(keyOf(w), { zh: String(w.zh), py: String(w.py || ''), vi: String(w.vi || ''), src: `${levelSel.value} · ${lesson}` });
+              else check.checked = false;
+              update();
+            });
+            const text = makeEl('div', 'min-width:0;overflow-wrap:anywhere');
+            text.appendChild(makeEl('div', 'font-size:22px;color:#1e3a8a', w.zh));
+            text.appendChild(makeEl('div', 'font-size:13px', [w.py, w.vi].filter(Boolean).join(' · ')));
+            row.append(check, text);
+            list.appendChild(row);
+            return check;
+          });
+          list.scrollTop = 0;
+          update();
+        };
+        const showLevel = () => {
+          lessonSel.textContent = '';
+          Object.keys(ALL_DATA[levelSel.value]).forEach(name => lessonSel.add(new Option(name, name)));
+          showLesson();
+        };
+        levelSel.addEventListener('change', showLevel);
+        lessonSel.addEventListener('change', showLesson);
+        cancel.addEventListener('click', close);
+        ok.addEventListener('click', () => {
+          const done = { id: set.id, level: set.level, name: set.name, words: [...picked.values()] };
+          const exists = reviewSets.some(x => x.id === set.id);
+          if (!saveReviewSets(exists ? reviewSets.map(x => x.id === set.id ? done : x) : [...reviewSets, done])) return;
+          close();
+          selectDictLesson('★:' + done.id);
+        });
+        box.append(head, list, foot);
+        showLevel();
+      });
+    }
+
+    // Nút quản lý chỉ hiện khi đang mở một bài ôn tập
+    function updateReviewSetTools() {
+      let tools = document.getElementById('reviewSetTools');
+      if (!tools) {
+        tools = makeEl('div', 'display:flex;gap:8px;padding:6px 12px');
+        tools.id = 'reviewSetTools';
+        const edit = makeEl('button', RS_BTN + 'flex:2;padding:8px', '✏️ Thêm / bớt từ');
+        const remove = makeEl('button', RS_BTN + 'flex:1;padding:8px;color:#b91c1c', '🗑️ Xóa bài');
+        edit.type = remove.type = 'button';
+        edit.addEventListener('click', () => {
+          const set = findReviewSet(currentDictLesson);
+          if (set) pickReviewWords(set);
+        });
+        remove.addEventListener('click', () => {
+          const set = findReviewSet(currentDictLesson);
+          if (set && confirm(`Xóa bài ôn tập "${set.name}"? Từ trong các bài gốc vẫn giữ nguyên.`)
+              && saveReviewSets(reviewSets.filter(x => x !== set))) selectDictLesson('ALL');
+        });
+        tools.append(edit, remove);
+        dictListEl.parentNode.insertBefore(tools, dictListEl);
+      }
+      tools.style.display = findReviewSet(currentDictLesson) ? 'flex' : 'none';
+    }
+
     function renderDictLessonBar() {
       dictLessonBar.innerHTML = '';
       const allBtn = document.createElement('button');
@@ -8200,6 +8521,24 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
         renderDictList();
       });
       dictLessonBar.appendChild(allBtn);
+
+      // Bài ôn nằm ở hàng riêng bên dưới, tên dài thì tự xuống dòng
+      let reviewBar = document.getElementById('reviewSetBar');
+      if (!reviewBar) {
+        reviewBar = makeEl('div', 'display:flex;flex-wrap:wrap;flex:none;gap:6px;padding:0 12px 6px');
+        reviewBar.id = 'reviewSetBar';
+        dictLessonBar.after(reviewBar);
+      }
+      reviewBar.textContent = '';
+      const addChip = (label, active, onClick) => {
+        const b = makeEl('button', '', label);
+        b.type = 'button';
+        b.className = 'lesson-btn' + (active ? ' active' : '');
+        b.addEventListener('click', onClick);
+        reviewBar.appendChild(b);
+      };
+      addChip('➕ Tạo bài ôn', false, askReviewName);
+      levelSets().forEach(set => addChip('⭐ ' + set.name, currentDictLesson === '★:' + set.id, () => selectDictLesson('★:' + set.id)));
 
       lessonNames.forEach(name => {
         const btn = document.createElement('button');
@@ -9430,10 +9769,13 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       const types = currentDictType === 'all' ? ['words', 'sentences'] : [currentDictType];
 
       const matches = [];
+      const reviewSet = findReviewSet(currentDictLesson);
+      updateReviewSetTools();
       targetLessons.forEach(lesson => {
-        if (!DATA[lesson]) return;
-        types.forEach(type => {
-          const items = DATA[lesson][type] || [];
+        const source = reviewSet ? { words: reviewSet.words } : DATA[lesson];
+        if (!source) return;
+        (reviewSet ? ['words'] : types).forEach(type => {
+          const items = source[type] || [];
           items.forEach(item => {
             if (!rawQuery) {
               matches.push({ lesson, type, item });
@@ -9454,7 +9796,7 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       dictViewMatches = matches;
       currentDictMatches = matches;
       updateDictActionButtonsState();
-      const scopeLabel = currentDictLesson === 'ALL'
+      const scopeLabel = reviewSet ? reviewSet.name : currentDictLesson === 'ALL'
         ? `${LEVEL_META[currentLevel].label} (chọn 1 bài để Bổ sung/Chỉnh sửa)`
         : currentDictLesson;
       dictCountEl.textContent = `Hiển thị ${matches.length} mục — ${scopeLabel}`;
@@ -9482,7 +9824,7 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
         card.innerHTML = `
           <div class="dict-card-main">
             <div class="dict-card-body">
-              <div class="dict-meta">${idx + 1}. ${lesson} • ${typeLabel}</div>
+              <div class="dict-meta">${idx + 1}. ${reviewSet ? (item.src || 'Ôn tập') : lesson} • ${typeLabel}</div>
               <div class="dict-zh">${item.zh}</div>
               <div class="dict-py">${item.py}</div>
               <div class="dict-vi">${item.vi}</div>
@@ -9637,6 +9979,27 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
             startCardAutoStroke(card);
           }
         }
+        if (!reviewSet && type === 'words') {
+          const added = levelSets().some(x => x.words.some(w => reviewWordKey(w) === reviewWordKey(item)));
+          const addBtn = makeEl('button', '', added ? '✓ Đã thêm' : '➕ Ôn tập');
+          addBtn.type = 'button';
+          addBtn.className = 'dict-edit-inline-btn';
+          addBtn.addEventListener('click', () => addWordToReview(item, lesson, addBtn));
+          card.querySelector('.dict-card-actions').appendChild(addBtn);
+        }
+        // Trong bài ôn tập: không sửa/xóa từ gốc, chỉ cho bỏ từ khỏi bài ôn
+        if (reviewSet) {
+          card.querySelectorAll('.dict-edit-inline-btn').forEach(b => { b.style.display = 'none'; });
+          const oldDel = card.querySelector('.dict-del-inline-btn');
+          const drop = makeEl('button', '', '➖ Bỏ');
+          drop.type = 'button';
+          drop.className = 'dict-del-inline-btn';
+          drop.addEventListener('click', () => {
+            const next = { ...reviewSet, words: reviewSet.words.filter(w => w !== item) };
+            if (saveReviewSets(reviewSets.map(x => x.id === next.id ? next : x))) renderDictList();
+          });
+          oldDel.replaceWith(drop);
+        }
         dictListEl.appendChild(card);
       });
     }
@@ -9675,7 +10038,7 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       levelHSK1Btn.classList.toggle('active', currentLevel === 'HSK1');
       levelHSK2Btn.classList.toggle('active', currentLevel === 'HSK2');
       if (levelHSK3Btn) levelHSK3Btn.classList.toggle('active', currentLevel === 'HSK3');
-      appTitleEl.textContent = '汉语';
+      appTitleEl.textContent = getAppName();
 
       currentLesson = null;
       currentReviewLesson = lessonNames[0] || null;
@@ -10196,7 +10559,7 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
           refreshingForUpdate = true;
           try { window.location.reload(); } catch (e) {}
         });
-        navigator.serviceWorker.register('./sw.js?v=84', { updateViaCache: 'none' }).then((reg) => {
+        navigator.serviceWorker.register('./sw.js?v=95', { updateViaCache: 'none' }).then((reg) => {
           if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
         }).catch(() => {});
       });
@@ -10370,11 +10733,68 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
     if (lockFontPrintBtn) lockFontPrintBtn.addEventListener('click', () => setLockFontStyle('print'));
     if (lockFontPrettyBtn) lockFontPrettyBtn.addEventListener('click', () => setLockFontStyle('pretty'));
 
+    // Nhiều máy cắt ảnh thành khung ngang trên màn hình khóa. "Vừa mọi máy" dồn chữ và pinyin vào dải giữa (tỉ lệ 2:1)
+    let lockFit = 'safe';
+    try { if (localStorage.getItem('hanyu_lock_fit') === 'big') lockFit = 'big'; } catch (e) {}
+    const lockFitSafeBtn = document.getElementById('lockFitSafe');
+    const lockFitBigBtn = document.getElementById('lockFitBig');
+
+    function updateLockFitButtons() {
+      [[lockFitSafeBtn, 'safe'], [lockFitBigBtn, 'big']].forEach(([b, fit]) => {
+        const on = lockFit === fit;
+        b.style.background = on ? '#38bdf8' : '#ffffff';
+        b.style.fontWeight = on ? '700' : '600';
+        b.style.borderColor = on ? '#0284c7' : 'var(--border)';
+      });
+    }
+    updateLockFitButtons();
+    [[lockFitSafeBtn, 'safe'], [lockFitBigBtn, 'big']].forEach(([b, fit]) => b.addEventListener('click', () => {
+      lockFit = fit;
+      try { localStorage.setItem('hanyu_lock_fit', fit); } catch (e) {}
+      updateLockFitButtons();
+      if (lockAudio) showLockWord();
+    }));
+
+    // Vẽ gọn trong vùng y = 130..382 của ảnh 512x512
+    function drawSafeArtwork(g, chars, py, pretty) {
+      const top = py ? 174 : 132;
+      const height = 382 - top;
+      const one = Math.min(height, 480 / chars.length);
+      const two = Math.min(height / 2, 480 / Math.ceil(chars.length / 2));
+      const rows = two > one ? 2 : 1;
+      const cell = Math.max(one, two);
+      const perRow = Math.ceil(chars.length / rows);
+      g.fillStyle = '#38bdf8';
+      chars.forEach((ch, i) => {
+        const row = Math.floor(i / perRow);
+        const count = Math.min(perRow, chars.length - row * perRow);
+        const x = 256 + (i % perRow - (count - 1) / 2) * cell;
+        const y = top + height / 2 + (row - (rows - 1) / 2) * cell;
+        if (pretty && lockGlyphs.has(ch)) {
+          g.save();
+          g.translate(x - cell / 2, y - cell / 2);
+          g.scale(cell / 1024, cell / 1024);
+          g.translate(0, 900);
+          g.scale(1, -1);
+          lockGlyphs.get(ch).forEach(d => g.fill(new Path2D(d)));
+          g.restore();
+        } else {
+          g.font = `400 ${Math.floor(cell * 0.9)}px "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif`;
+          g.fillText(ch, x, y, cell);
+        }
+      });
+      if (py) {
+        g.fillStyle = '#d4a373';
+        g.font = '500 33px sans-serif';
+        g.fillText(py, 256, 151, 480);
+      }
+    }
+
     function makeHanziArtwork(zh, pinyin) {
       const text = String(zh || '');
       const pretty = lockFontStyle === 'pretty' && hasPrettyGlyphs(text);
       const py = String(pinyin || '').trim();
-      const key = (pretty ? 'pretty:' : 'print:') + text + '|' + py;
+      const key = lockFit + ':' + (pretty ? 'pretty:' : 'print:') + text + '|' + py;
       if (lockArtworkCache.has(key)) return lockArtworkCache.get(key);
       const c = document.createElement('canvas');
       c.width = c.height = 512;
@@ -10395,6 +10815,13 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       g.textAlign = 'center';
       g.textBaseline = 'middle';
       g.font = `400 ${size}px "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif`;
+      if (lockFit === 'safe') {
+        drawSafeArtwork(g, chars, py, pretty);
+        const url = c.toDataURL('image/png');
+        if (lockArtworkCache.size > 150) lockArtworkCache.clear();
+        lockArtworkCache.set(key, url);
+        return url;
+      }
       // Có pinyin thì thu chữ Hán một chút và hạ xuống để chừa chỗ bên trên
       const scale = py ? 0.95 : 1;
       g.save();
@@ -10440,6 +10867,18 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       } catch (e) {}
     }
 
+    // Âm thanh nền có thể bị hệ thống dừng (app khác phát, cuộc gọi, rút tai nghe). Khi đó thẻ ngoài
+    // màn hình khóa không còn được cập nhật, nên mỗi lần đổi từ phải phát lại rồi gửi lại nội dung thẻ.
+    function wakeLockAudio() {
+      if (!lockAudio || !lockAudio.paused) return;
+      lockAudio.play().then(() => {
+        bindLockMediaHandlers();
+        showLockWord();
+      }).catch(() => {
+        if (lockVocabStatus) lockVocabStatus.textContent = 'Thẻ đang bị dừng. Hãy tắt rồi bật lại.';
+      });
+    }
+
     function bindLockMediaHandlers() {
       if (!('mediaSession' in navigator)) return;
       const ms = navigator.mediaSession;
@@ -10455,8 +10894,8 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
           ms.playbackState = 'playing';
         },
         stop: stopLockVocab,
-        nexttrack: () => { try { nextLockWord(); } catch (e) {} },
-        previoustrack: () => { try { prevLockWord(); } catch (e) {} }
+        nexttrack: () => { try { nextLockWord(); wakeLockAudio(); } catch (e) {} },
+        previoustrack: () => { try { prevLockWord(); wakeLockAudio(); } catch (e) {} }
       };
       Object.entries(handlers).forEach(([a, f]) => {
         try { ms.setActionHandler(a, f); } catch (e) {}
@@ -10542,8 +10981,8 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       if (lockVocabStatus) lockVocabStatus.textContent = 'Đã tắt';
     }
 
-    if (lockVocabPrevBtn) lockVocabPrevBtn.addEventListener('click', () => { if (lockAudio) prevLockWord(); });
-    if (lockVocabNextBtn) lockVocabNextBtn.addEventListener('click', () => { if (lockAudio) nextLockWord(); });
+    if (lockVocabPrevBtn) lockVocabPrevBtn.addEventListener('click', () => { if (lockAudio) { prevLockWord(); wakeLockAudio(); } });
+    if (lockVocabNextBtn) lockVocabNextBtn.addEventListener('click', () => { if (lockAudio) { nextLockWord(); wakeLockAudio(); } });
     if (lockVocabSpeakBtn) lockVocabSpeakBtn.addEventListener('click', () => {
       if (lockAudio && lockHistory[lockPos] && typeof speakChinese === 'function') speakChinese(lockHistory[lockPos].zh);
     });
@@ -10559,7 +10998,7 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
           lockVocabStatus.textContent = 'Hãy chọn một bài cụ thể trong Từ điển trước.';
           return;
         }
-        const selected = (DATA[currentDictLesson] && DATA[currentDictLesson].words) || [];
+        const selected = getDictWords(currentDictLesson);
         lockWords = selected.filter(x => x && x.zh && x.vi).map(x => ({ zh: String(x.zh), py: String(x.py || ''), vi: String(x.vi) }));
         if (!lockWords.length) {
           lockVocabStatus.textContent = 'Bài này chưa có dữ liệu từ vựng.';
@@ -10631,7 +11070,8 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
           const g = c.getContext('2d');
           g.fillStyle = '#0f172a';
           g.fillRect(0, 0, 720, 360);
-          g.drawImage(img, 180, 0, 360, 360);
+          if (lockFit === 'safe') g.drawImage(img, 0, 128, 512, 256, 0, 0, 720, 360);
+          else g.drawImage(img, 180, 0, 360, 360);
           resolve(c.toDataURL('image/png'));
         };
         img.onerror = reject;
@@ -10652,7 +11092,7 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
         status.textContent = 'Đã tắt';
         return;
       }
-      const selected = (currentDictLesson !== 'ALL' && DATA[currentDictLesson] && DATA[currentDictLesson].words) || [];
+      const selected = getDictWords(currentDictLesson);
       const words = selected.filter(x => x && x.zh && x.vi).map(x => ({ zh: String(x.zh), py: String(x.py || ''), vi: String(x.vi) }));
       if (!words.length) {
         status.textContent = 'Hãy chọn một bài có từ vựng trong Từ điển trước.';
@@ -11190,6 +11630,154 @@ const missingStroke = s.empty || s.farRatio > (hard ? 0.18 : 0.26) || (s.refZone
       });
       return xlsxLibPromise;
     }
+
+    // === XUẤT TỪ VỰNG CỦA BÀI ĐANG CHỌN RA FILE EXCEL ===
+    // Hộp rà soát: trả về các từ được giữ lại, hoặc null nếu hủy
+    function reviewExportWords(words) {
+      return new Promise(resolve => {
+        const make = (tag, css, text) => {
+          const el = document.createElement(tag);
+          if (css) el.style.cssText = css;
+          if (text !== undefined) el.textContent = text;
+          return el;
+        };
+        const dlg = make('dialog', 'width:min(94vw,520px);max-height:88vh;margin:auto;padding:0;border:0;border-radius:14px;background:#fff;color:#0f172a');
+        const box = make('div', 'display:flex;flex-direction:column;max-height:88vh');
+        const head = make('div', 'padding:12px 14px;border-bottom:1px solid #e2e8f0');
+        head.appendChild(make('div', 'font-weight:700;font-size:16px', 'Rà soát từ trước khi xuất'));
+        head.appendChild(make('div', 'font-size:12px;color:#64748b;margin:2px 0 8px', 'Bỏ dấu ✓ ở từ không cần xuất.'));
+        const allLabel = make('label', 'display:flex;gap:10px;align-items:center;font-weight:600;font-size:14px');
+        const all = make('input', 'width:20px;height:20px');
+        all.type = 'checkbox';
+        all.checked = true;
+        const count = make('span');
+        allLabel.append(all, count);
+        head.appendChild(allLabel);
+
+        const list = make('div', 'overflow-y:auto;flex:1;min-height:0');
+        const checks = words.map((w, i) => {
+          const row = make('label', 'display:flex;gap:10px;align-items:center;padding:8px 14px;border-bottom:1px solid #f1f5f9');
+          const check = make('input', 'width:20px;height:20px;flex:none');
+          check.type = 'checkbox';
+          check.checked = true;
+          const text = make('div', 'min-width:0;overflow-wrap:anywhere');
+          text.appendChild(make('div', 'font-size:22px;color:#1e3a8a', `${i + 1}. ${w.zh}`));
+          text.appendChild(make('div', 'font-size:13px;color:#0f766e', w.py || '(chưa có pinyin)'));
+          text.appendChild(make('div', 'font-size:14px', w.vi || '(chưa có nghĩa)'));
+          row.append(check, text);
+          list.appendChild(row);
+          return check;
+        });
+
+        const foot = make('div', 'display:flex;gap:8px;padding:12px 14px;border-top:1px solid #e2e8f0');
+        const cancel = make('button', 'flex:1;padding:11px;border:1px solid #cbd5e1;border-radius:9px;background:#fff;color:#0f172a;font-weight:600', 'Hủy');
+        const ok = make('button', 'flex:2;padding:11px;border:0;border-radius:9px;background:#0f766e;color:#fff;font-weight:700');
+        cancel.type = ok.type = 'button';
+        foot.append(cancel, ok);
+
+        const update = () => {
+          const n = checks.filter(c => c.checked).length;
+          count.textContent = `Chọn tất cả (${n}/${words.length})`;
+          all.checked = n === words.length;
+          all.indeterminate = n > 0 && n < words.length;
+          ok.textContent = `Xuất ${n} từ`;
+          ok.disabled = !n;
+          ok.style.opacity = n ? '1' : '0.5';
+        };
+        all.addEventListener('change', () => { checks.forEach(c => { c.checked = all.checked; }); update(); });
+        list.addEventListener('change', update);
+
+        let done = false;
+        const finish = result => {
+          if (done) return;
+          done = true;
+          dlg.close();
+          dlg.remove();
+          resolve(result);
+        };
+        cancel.addEventListener('click', () => finish(null));
+        ok.addEventListener('click', () => finish(words.filter((w, i) => checks[i].checked)));
+        dlg.addEventListener('cancel', () => finish(null));
+
+        box.append(head, list, foot);
+        dlg.appendChild(box);
+        document.body.appendChild(dlg);
+        update();
+        dlg.showModal();
+      });
+    }
+
+    async function exportLessonExcel() {
+      const reviewSet = findReviewSet(currentDictLesson);
+      let words = getDictWords(currentDictLesson).filter(w => w && w.zh);
+      if (!words.length) {
+        alert('Hãy chọn một bài có từ vựng (không chọn "Tất cả") rồi xuất file.');
+        return;
+      }
+      const libReady = ensureXlsxLib();
+      words = await reviewExportWords(words);
+      if (!words) return;
+      const suggested = reviewSet
+        ? `${reviewSet.name.replace(/[\\/:*?"<>|]+/g, '_')}.xlsx`
+        : `Tu_vung_Bai_${String(currentDictLesson).replace(/[^0-9A-Za-z_-]+/g, '')}.xlsx`;
+      const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      let handle = null;
+      let fileName = suggested;
+
+      // Trình duyệt hỗ trợ: mở hộp thoại chọn thư mục và tên file của hệ thống
+      if (window.showSaveFilePicker) {
+        try {
+          handle = await window.showSaveFilePicker({
+            suggestedName: suggested,
+            types: [{ description: 'File Excel', accept: { [mime]: ['.xlsx'] } }]
+          });
+          fileName = handle.name;
+        } catch (e) {
+          if (e && e.name === 'AbortError') return;
+        }
+      }
+      // Không hỗ trợ: chỉ hỏi được tên file, file nằm trong thư mục Tải xuống
+      if (!handle) {
+        const name = prompt('Nhập tên file (file sẽ được lưu vào thư mục Tải xuống):', suggested);
+        if (name === null) return;
+        fileName = name.trim().replace(/[\\/:*?"<>|]+/g, '_') || suggested;
+        if (!/\.xlsx$/i.test(fileName)) fileName += '.xlsx';
+      }
+
+      try {
+        if (!(await libReady) || !window.XLSX) {
+          xlsxLibPromise = null;
+          alert('Chưa tải được bộ tạo file Excel. Hãy kiểm tra mạng rồi thử lại.');
+          return;
+        }
+        const rows = [['Tiếng Trung', 'Tiếng Việt', 'Pinyin'],
+          ...words.map(w => [String(w.zh), String(w.vi || ''), String(w.py || '')])];
+        const sheet = window.XLSX.utils.aoa_to_sheet(rows);
+        sheet['!cols'] = [{ wch: 18 }, { wch: 40 }, { wch: 24 }];
+        const book = window.XLSX.utils.book_new();
+        window.XLSX.utils.book_append_sheet(book, sheet, 'Từ vựng');
+        const blob = new Blob([window.XLSX.write(book, { bookType: 'xlsx', type: 'array' })], { type: mime });
+        if (handle) {
+          const out = await handle.createWritable();
+          await out.write(blob);
+          await out.close();
+        } else {
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = fileName;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+        alert(`Đã xuất ${words.length} từ ra file ${fileName}`);
+      } catch (e) {
+        alert('Không lưu được file: ' + (e && e.message || 'lỗi không xác định'));
+      }
+    }
+    const exportExcelBtn = document.getElementById('exportExcelBtn');
+    if (exportExcelBtn) exportExcelBtn.addEventListener('click', exportLessonExcel);
 
     function detectRowColumns(headerCells) {
       const idx = { zh: -1, py: -1, vi: -1, type: -1, lesson: -1 };

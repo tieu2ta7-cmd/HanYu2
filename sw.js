@@ -1,5 +1,5 @@
-// Service Worker v84: Lưu cache offline cho app (Network-First) + dọn thông báo cũ
-const APP_CACHE = 'hanyu-app-v84';
+// Service Worker v95: Lưu cache offline cho app (Network-First) + dọn thông báo cũ
+const APP_CACHE = 'hanyu-app-v95';
 const APP_SHELL = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', event => {
@@ -15,7 +15,7 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter(k => k !== APP_CACHE && k !== 'hanyu-glyphs').map(k => caches.delete(k)));
+    await Promise.all(keys.filter(k => k !== APP_CACHE && k !== 'hanyu-glyphs' && k !== 'hanyu-config').map(k => caches.delete(k)));
     await self.clients.claim();
     try {
       const old = await self.registration.getNotifications({ tag: 'hanyu-lock-vocab' });
@@ -25,12 +25,27 @@ self.addEventListener('activate', event => {
   })());
 });
 
+// Đổi tên trong manifest theo tên người dùng đặt trong Cài đặt
+async function withAppName(res) {
+  try {
+    const saved = await (await caches.open('hanyu-config')).match('./app-name');
+    const name = saved ? (await saved.text()).trim() : '';
+    if (!name || !res.ok) return res;
+    const manifest = await res.clone().json();
+    manifest.name = name;
+    manifest.short_name = name;
+    return new Response(JSON.stringify(manifest), { headers: { 'Content-Type': 'application/manifest+json; charset=utf-8' } });
+  } catch (e) {
+    return res;
+  }
+}
+
 self.addEventListener('fetch', event => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  event.respondWith((async () => {
+  const respond = async () => {
     try {
       const net = await fetch(req);
       if (net && net.ok) {
@@ -47,7 +62,8 @@ self.addEventListener('fetch', event => {
       }
       throw e;
     }
-  })());
+  };
+  event.respondWith(url.pathname.endsWith('/manifest.json') ? respond().then(withAppName) : respond());
 });
 
 // --- Học từ bằng thông báo (không phát âm thanh). Chạy trong SW nên bấm nút được cả khi trang bị đóng băng ---
